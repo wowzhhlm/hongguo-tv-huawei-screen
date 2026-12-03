@@ -26,7 +26,21 @@ internal object DesktopLinkV6 {
     const val HOST: String = "api5-normal-sinfonlineb.fqnovel.com"
     private const val SINGLE_PATH = "/novel/player/video_model/v1/"
     private const val MULTI_PATH = "/novel/player/multi_video_model/v1/"
+    private const val DETAIL_PATH = "/novel/player/multi_video_detail/v1/"
     private val JSON: okhttp3.MediaType = "application/json".toMediaType()
+
+    /** 抓包中详情请求的固定缩略图裁剪配置（base64 JSON）。 */
+    internal const val IMAGE_SHRINK =
+        "W3siaW1hZ2VfdHlwZSI6MywiaW1hZ2Vfd2lkdGgiOjkwMCwic2hyaW5rX3R5cGUiOjN9LHsiaW1hZ2VfdHlwZSI6NCwiaW1hZ2Vfd2lkdGgiOjU0LCJzaHJpbmtfdHlwZSI6NH1d"
+
+    /** 2026-12-03 抓包 query 的完整键集合，顺序即签名拼接顺序。 */
+    private val CAPTURED_KEYS = listOf(
+        "need_personal_recommend", "compliance_status", "klink_egdi", "device_type", "channel",
+        "device_model", "resolution", "density_dpi", "cdid", "rom_version", "app_name",
+        "app_version", "os_version", "language", "version_code", "version_name", "iid",
+        "os_api", "os", "aid", "update_version_code", "device_id", "device_platform",
+        "package", "display_name", "ssmix", "device_brand", "dragon_device_type", "oaid",
+    )
 
     /** 单集请求体，字段顺序与抓包一致（签名只覆盖 query 与 body 字节，顺序必须稳定）。 */
     internal fun singleBody(videoId: String): ByteArray =
@@ -50,16 +64,25 @@ internal object DesktopLinkV6 {
         now: Long,
         cookie: String = "",
         deviceToken: String = "",
+        androidV5: Boolean = false,
     ): Request {
-        require(values["version_code"] == "74732") { "V6 请求必须使用 74732 设备画像" }
+        require(values["version_code"] in setOf("74732", "73932")) { "V6 请求必须使用 74732 或 73932 设备画像" }
+        // 抓包 query 为 29 项封闭集合，不含 ac / host_abi / player_so_load /
+        // is_android_pad_screen / manifest_version_code / pv_player 等 Android 字段，
+        // 且用 density_dpi 而非 dpi。多项或少项都会被详情接口判成异常客户端回空包，
+        // 因此签名前按抓包集合做白名单投影。
+        val protocol = LinkedHashMap<String, String>()
+        for (key in CAPTURED_KEYS) values[key]?.let { protocol[key] = it }
+        values["dpi"]?.let { protocol.putIfAbsent("density_dpi", it) }
+        protocol.putIfAbsent("oaid", "")
         val signed = Signer(
             clock = { now },
-            device = values,
-            processNonce = values["process_nonce"] ?: java.util.Base64.getUrlEncoder().withoutPadding()
+            device = protocol,
+            processNonce = protocol["process_nonce"] ?: java.util.Base64.getUrlEncoder().withoutPadding()
                 .encodeToString(ByteArray(18).also(java.security.SecureRandom()::nextBytes)),
-            mobileV5 = false,
-            desktopV6 = true,
-        ).signPlayback("https://$HOST$path", values, body, now = now)
+            mobileV5 = androidV5,
+            desktopV6 = !androidV5,
+        ).signPlayback("https://$HOST$path", protocol, body, now = now)
 
         val builder = Request.Builder().url(signed.url)
         signed.headers.forEach { (key, value) -> builder.header(key, value) }
@@ -70,6 +93,7 @@ internal object DesktopLinkV6 {
         builder.header("sdk-version", "2")
         builder.header("x-xs-from-web", "0")
         builder.header("x-vc-bdturing-sdk-version", "1.0.6")
+        builder.header("passport-sdk-version", "1")
         builder.header("Content-Type", "application/json")
         if (cookie.isNotBlank()) builder.header("Cookie", cookie)
         if (deviceToken.isNotBlank()) builder.header("x-tt-token", deviceToken)
@@ -79,13 +103,46 @@ internal object DesktopLinkV6 {
 
     internal fun singleRequest(
         videoId: String, values: Map<String, String>, deviceId: String, now: Long,
-        cookie: String = "", deviceToken: String = "",
-    ): Request = request(SINGLE_PATH, singleBody(videoId), values, deviceId, now, cookie, deviceToken)
+        cookie: String = "", deviceToken: String = "", androidV5: Boolean = false,
+    ): Request = request(SINGLE_PATH, singleBody(videoId), values, deviceId, now, cookie, deviceToken,
+        androidV5 = androidV5)
 
     internal fun multiRequest(
         videoIds: Collection<String>, values: Map<String, String>, deviceId: String, now: Long,
         cookie: String = "", deviceToken: String = "",
     ): Request = request(MULTI_PATH, multiBody(videoIds), values, deviceId, now, cookie, deviceToken)
+
+    /**
+     * 分集详情请求体，逐字对齐 2026-12-03 抓包（`/novel/player/video_detail/v1/`）。
+     *
+     * 网页端 `hongguoduanju.com/detail` 自本次改版后 `vid_list` 只下发 3 个 `v1_` 前缀的
+     * 网页播放器编号，既不能喂给 App 取址接口，也不含完整集数；完整 859 集与数字 vid
+     * 只在 App 详情接口里。缺 `source=4`、`video_id_type`、`detail_page_version` 会返回
+     * 精简结构或空列表。
+     */
+    internal fun detailBody(seriesId: String): ByteArray =
+        ("""{"biz_param":{"detail_page_version":0,"disable_digg_stat":false,""" +
+            """"image_shrink_datas_str":"$IMAGE_SHRINK","need_all_video_definition":false,""" +
+            """"need_mp4_align":false,"screen_width_px":"900","source":7,""" +
+            """"use_os_player":false,"use_server_dns":false},"dr_scene":"preload","series_id":"$seriesId"}""")
+            .toByteArray(Charsets.UTF_8)
+
+    internal fun detailRequest(
+        seriesId: String, values: Map<String, String>, deviceId: String, now: Long,
+        cookie: String = "", deviceToken: String = "",
+    ): Request = request(DETAIL_PATH, detailBody(seriesId), values, deviceId, now, cookie, deviceToken,
+        androidV5 = true)
+
+    /** 详情接口解析结果：分集 id 已转为 App 取址接口可直接使用的数字 vid。 */
+    internal data class SeriesDetail(
+        val title: String,
+        val cover: String,
+        val intro: String,
+        val episodeRightText: String,
+        val tags: String,
+        val episodeCount: Int,
+        val episodes: List<String>,
+    )
 
     /** 执行请求并读取模型正文；空正文按可恢复的空响应异常上报。 */
     internal fun fetch(client: OkHttpClient, request: Request): String {
@@ -136,5 +193,52 @@ internal object DesktopLinkV6 {
         is String -> runCatching { JSONObject(this) }.getOrNull()
             ?: runCatching { JSONObject(String(decode64(this), Charsets.UTF_8)) }.getOrNull()
         else -> null
+    }
+
+    /**
+     * 解析详情响应：`data.video_data.video_list[].vid` 为数字分集 id，
+     * `vid_index` 为集内序号（抓包从 1 起）。缺 `vid` 或非数字的条目跳过，
+     * 因为它们无法用于 `video_model` 取址；全部无效才算失败。
+     */
+    internal fun parseDetail(text: String, seriesId: String): SeriesDetail {
+        val root = try {
+            JSONObject(text)
+        } catch (_: Exception) {
+            throw PlaybackSourceException(PlaybackSourceException.Reason.INVALID_RESPONSE)
+        }
+        PlaybackModels.checkStatus(root)
+        val data = root.optJSONObject("data")
+            ?: throw PlaybackSourceException(PlaybackSourceException.Reason.INVALID_RESPONSE)
+        val video = data.optJSONObject("video_data")
+            ?: data.optJSONObject(seriesId)?.optJSONObject("video_data")
+            ?: data.optJSONObject(seriesId)
+            ?: throw PlaybackSourceException(PlaybackSourceException.Reason.INVALID_RESPONSE)
+        val raw = video.optJSONArray("video_list")
+            ?: throw PlaybackSourceException(PlaybackSourceException.Reason.INVALID_RESPONSE)
+        val numbered = (0 until raw.length()).mapNotNull { index ->
+            val row = raw.optJSONObject(index) ?: return@mapNotNull null
+            val vid = row.optString("vid")
+            if (!vid.matches(Regex("[0-9]{1,30}"))) return@mapNotNull null
+            row.optInt("vid_index", Int.MAX_VALUE) to vid
+        }.sortedBy { it.first }
+        val episodes = numbered.map { it.second }.distinct()
+        if (episodes.isEmpty())
+            throw PlaybackSourceException(PlaybackSourceException.Reason.NO_PLAYABLE_SOURCE)
+        val schema = video.optString("category_schema")
+        val tags = if (schema.startsWith("[")) runCatching {
+            val array = org.json.JSONArray(schema)
+            (0 until minOf(array.length(), 5)).mapNotNull {
+                array.optJSONObject(it)?.optString("name")?.takeIf { name -> name.isNotEmpty() }
+            }.joinToString(" · ")
+        }.getOrDefault("") else ""
+        return SeriesDetail(
+            title = video.optString("series_title").ifEmpty { video.optString("series_name") },
+            cover = video.optString("series_cover"),
+            intro = video.optString("series_intro"),
+            episodeRightText = video.optString("episode_right_text"),
+            tags = tags,
+            episodeCount = video.optInt("episode_cnt", episodes.size),
+            episodes = episodes,
+        )
     }
 }

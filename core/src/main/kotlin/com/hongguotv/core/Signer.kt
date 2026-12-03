@@ -23,9 +23,15 @@ internal class Signer(
      * 开启后自动按 v5 分支签名，但 license 与头集合切换到抓包实证形态。
      */
     private val desktopV6: Boolean = false,
+    /**
+     * license 覆盖：桌面版抓包实证的新 license 279266862 在 v5 头集合下是否同样被
+     * 播放接口接受，需要用同一套 v5 签名、只换 license 做对照（探针 --play-license）。
+     */
+    private val licenseOverride: String? = null,
 ) {
     private val v5 get() = mobileV5 || desktopV6
-    private val effectiveLicense get() = if (desktopV6) V5Constants.licenseDesktop else V5Constants.license
+    private val effectiveLicense get() = licenseOverride
+        ?: if (desktopV6) V5Constants.licenseDesktop else V5Constants.license
     private val processStarted: Long = clock()
     data class Request(val url: String, val headers: Map<String, String>, val body: ByteArray?)
 
@@ -401,7 +407,10 @@ internal class Signer(
             f(9, 0x040a0300, "sint"),
             f(10, flags), f(12, ts, "sint"), f(13, f13), f(14, query.copyOf(6)),
             f(15, proto(f(1, 1, "sint"), f(2, 1, "sint"), f(3, 1, "sint"), f(5, 1, "sint"))),
-            f(17, ts, "sint"), f(20, "none"), f(21, 377, "sint"), f(23, env),
+            f(17, ts, "sint"), f(20, "none"),
+            // 设备状态字段：真机上报 369。2026-11-23 起服务端对 377 直接回
+            // HTTP 200 + 0 字节（与限流表现一致），桌面版协议同样按 369 发送。
+            f(21, if (desktopV6) 369 else 377, "sint"), f(23, env),
             f(24, """{"cmr":16777216,"cmr2":16777216,"un_h":11,"vpn":0,"kd":0,"dyn":"","do":1,"tk":true}"""),
         )
         val nonce = rand()

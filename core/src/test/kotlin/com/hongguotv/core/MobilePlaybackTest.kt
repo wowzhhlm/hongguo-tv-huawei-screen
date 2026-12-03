@@ -120,7 +120,9 @@ class MobilePlaybackTest {
         val ts = recovery.header("x-khronos")!!.toInt()
         val medusa = decode64(recovery.header("x-medusa")!!)
         assertEquals(5, medusa.i32(0, true) xor ts)
-        assertEquals(0, Signer(mobileV5 = true).branch(recovery.url.encodedQuery!!, ByteArray(0), ts))
+        // video_tab 是无正文 GET：签名输入必须按「无正文」计（零摘要），
+        // 不是 MD5(空)；两者分支与 x-medusa 都不同，混用会被判异常客户端。
+        assertEquals(0, Signer(mobileV5 = true).branch(recovery.url.encodedQuery!!, null, ts))
         assertNull(recovery.body)
         for (header in listOf("Cookie", "Content-Encoding", "Content-Type", "x-ss-stub", "x-argus", "x-gorgon")) {
             assertNull(header, recovery.header(header))

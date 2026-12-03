@@ -842,8 +842,50 @@ constructor(
 
     fun detail(id: String): Detail = warmDetails.take(id) ?: fetchDetail(id)
 
+    /**
+     * 分集详情。优先走 App 详情接口（V6），失败才回退网页 SSR。
+     *
+     * 2026-12-03 起网页 `detail` 的 `vid_list` 只返回 3 个 `v1_` 前缀网页播放器编号，
+     * 集数也不完整（`accessible_episode_cnt=3` / `episode_cnt=859`）；拿它当分集列表
+     * 会在数字校验处失败，表现为「获取分集数据失败」。App 接口返回全量数字 vid。
+     */
     private fun fetchDetail(id: String): Detail {
         require(id.matches(Regex("[0-9]{1,30}")))
+        runCatching { fetchDetailV6(id) }.getOrNull()?.let { return it }
+        return fetchDetailWeb(id)
+    }
+
+    private fun fetchDetailV6(id: String): Detail {
+        // 2026-12-03 实测：详情接口对 openHarmony/74732 画像（抓包真实身份）返回
+        // HTTP 200 + 0 字节，对 73932 / 7.3.9.32 Android 版本族返回完整 859 集。
+        // 版本字段必须整体覆盖，不能与桌面画像的 74732 混拼。
+        val identity = playbackSession.existing()
+            ?: playbackSession.profile(http)
+        val values = identity.values.toMap() + VendorConstants.device + mapOf(
+            "version_code" to "73932", "version_name" to "7.3.9.32",
+            "manifest_version_code" to "73932", "update_version_code" to "73932",
+            "pv_player" to "73932",
+        )
+        val anonymous = http.newBuilder().cookieJar(CookieJar.NO_COOKIES).build()
+        val request = DesktopLinkV6.detailRequest(
+            id, values, values.getValue("device_id"), clock(),
+            cookie = identity.cookie, deviceToken = identity.deviceToken,
+        )
+        val detail = DesktopLinkV6.parseDetail(DesktopLinkV6.fetch(anonymous, request), id)
+        return Detail(
+            Series(
+                id = id,
+                title = detail.title,
+                cover = cleanUrl(detail.cover),
+                description = detail.intro,
+                badge = detail.episodeRightText.ifEmpty { "全 ${detail.episodeCount} 集" },
+                tags = detail.tags,
+            ),
+            detail.episodes,
+        )
+    }
+
+    private fun fetchDetailWeb(id: String): Detail {
         val o =
             router("$site/detail?series_id=$id")
                 .optJSONObject("detail_page")
@@ -1006,6 +1048,21 @@ constructor(
         RequestScope.withDeadline(System.nanoTime() + TimeUnit.SECONDS.toNanos(if (speculative) 2 else 8)) {
             val profile = profileOverride ?: if (speculative) playbackSession.existing()
                 ?: throw IOException("播放设备尚未就绪") else playbackSession.profile(http)
+            // 首次播放仍按「主模型 → default/v1 → video_tab」的既有顺序走一遍；
+            // 一旦本进程确认 video_tab 可用，后续分集直接用它，省掉两次注定空响应的 POST。
+            if (profile.tabPreferred) {
+                try {
+                    return@withDeadline streamLadderVideoTab(id, 1080, profile)
+                        .also { profile.recordPlayablePrimaryModel() }
+                } catch (tabEmpty: EmptyPlaybackResponseException) {
+                    profile.recordEmptyPrimaryModel(clock())
+                } catch (tabRejected: PlaybackSourceException) {
+                    RequestScope.ensureActive()
+                    throw tabRejected
+                } catch (tabProblem: IOException) {
+                    RequestScope.ensureActive()
+                }
+            }
             try {
                 MobilePlayback.ladder(id, profile.values, http, MobilePlayback.signer, clock(),
                     userAgent = profile.playerUa,
@@ -1039,10 +1096,29 @@ constructor(
 
                 val transport = http.newBuilder().cookieJar(CookieJar.NO_COOKIES).build()
                 val trace = PlaybackRequestTrace()
-                val entry = try {
-                    tabVideoModel(id, profile, trace, transport, strict = true, mobileV5 = true,
-                        userAgent = profile.videoUa)
-                } catch (_: EmptyPlaybackResponseException) {
+                // video_tab：签名 GET、无请求正文。请求形态由 [VideoTabLink] 统一构造——
+                // 旧实现把「空字节」当正文送进签名（摘要按 MD5(空) 计），而官方 GET 的
+                // 签名输入是无正文（零摘要），两者签名不同，服务端按异常客户端静默回空包。
+                val rows = try {
+                    val request = VideoTabLink.request(
+                        id, profile.values, clock(), profile.videoUa, profile.cookie,
+                    )
+                    val text = fetchPlaybackModel(
+                        request.newBuilder(), transport, trace, PlaybackRequestTrace.Stage.GET,
+                    )
+                    VideoTabLink.parse(text, id)
+                } catch (noSource: PlaybackSourceException) {
+                    // 只有 bytevc2 档时不算失败：下面会用同一身份试另一台主机拿 HEVC。
+                    if (noSource.reason != PlaybackSourceException.Reason.NO_PLAYABLE_SOURCE) throw noSource
+                    emptyList()
+                } catch (tabShape: EmptyPlaybackResponseException) {
+                    // 回包里没有本集的模型（拿回来的是别的分集 / 结构缺字段）属于
+                    // 「这一集取不到」，不是整条链路空响应：保持原始空响应语义与 detail，
+                    // 否则调用方会把可换设备重试的情形当成全链路失败。
+                    if (tabShape.detail?.startsWith("stage=video-tab-") == true) {
+                        empty.addSuppressed(PlaybackDiagnosticException("video-tab-no-model ${trace.summary()}"))
+                        throw empty
+                    }
                     throw EmptyPlaybackResponseException(empty.detail, allPlaybackModelsEmpty = true).apply {
                         addSuppressed(empty)
                         addSuppressed(PlaybackDiagnosticException("video-tab-empty ${trace.summary()}"))
@@ -1057,13 +1133,12 @@ constructor(
                     }
                 }
                 RequestScope.ensureActive()
-                val model = entry?.optJSONObject("video_model")
-                if (model == null) {
-                    empty.addSuppressed(PlaybackDiagnosticException("video-tab-no-model ${trace.summary()}"))
-                    throw empty
+                if (rows.isNotEmpty()) {
+                    // 本进程已确认 video_tab 可用：后续分集直接走它，省掉两次空响应 POST。
+                    profile.recordTabPlayable()
+                    return@withDeadline StreamLadder(rows)
                 }
-                val rows = PlaybackModels.renditions(model)
-                if (rows.isNotEmpty()) return@withDeadline StreamLadder(rows)
+                empty.addSuppressed(PlaybackDiagnosticException("video-tab-no-model ${trace.summary()}"))
 
                 // The tab model can contain only bytevc2. The mobile model on the same host can supply HEVC.
                 val alternateHost = PlayRetryPlan.host(0)
@@ -1143,6 +1218,34 @@ constructor(
             }
         }
         throw lastFailure ?: EmptyPlaybackResponseException("stage=backup-devices-exhausted")
+    }
+
+    /**
+     * `video_tab` 取址（2026-12-03 起现网唯一可用的播放模型入口）。
+     *
+     * `POST /novel/player/video_model/v1/` 与 `multi_video_model/v1/` 对本仓库匿名身份
+     * 一律回 `HTTP 200 + 0 字节`；`GET /reading/bookapi/video_tab/multi_video_model/v1/`
+     * 用同一套 v5 签名可以稳定取回本集模型（无请求正文，签名只覆盖 query）。
+     *
+     * 播放地址由 [VideoTabLink] 构造，这里只负责传输、状态码分类与档位选择。
+     */
+    internal fun streamLadderVideoTab(
+        id: String,
+        maxQuality: Int = 1080,
+        profile: PlaybackDeviceSession.Profile? = null,
+    ): StreamLadder {
+        RequestScope.ensureActive()
+        val active = profile ?: playbackSession.existing() ?: playbackSession.profile(http)
+        val request = VideoTabLink.request(id, active.values, clock(), active.videoUa, active.cookie)
+        val transport = http.newBuilder().cookieJar(CookieJar.NO_COOKIES).build()
+        val text = RequestScope.execute(transport.newCall(request)) { response ->
+            if (!response.isSuccessful) throw ContentHttpException(response.code)
+            response.body?.string().orEmpty()
+        }
+        val rows = VideoTabLink.parse(text, id)
+        // 返回全部可解码档位：下游 StreamLadder.select 会按 maxQuality 与解码能力挑选，
+        // 只留一档会丢掉「高码率不可解时退回低档」的余地。
+        return StreamLadder(rows)
     }
 
     /**

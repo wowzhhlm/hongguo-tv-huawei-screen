@@ -119,3 +119,42 @@ Body: {"video_id":"7713120409150835736,7712759328511364120","biz_param":{"video_
 - 报告：`D:\WorkBuddy产出\outputs\红果播放链路逆向与修复报告.md`
 - APK：`D:\WorkBuddy产出\outputs\hongguotv-huawei-screen-v0.24.0-debug.apk`
 - REA 证据：`D:\WorkBuddy产出\logs\har-evidence.json`
+
+---
+
+## 七、第二阶段（v0.24.1）：实机反馈后的复测与改道
+
+v0.24.0 真机安装后出现两个症状：推荐页可播、全集报「获取分集数据失败」、搜索与排行榜不能播放。
+复测结论如下（全部为实测，不是推断）。
+
+### 7.1 推荐页为什么能播
+
+推荐流响应内嵌 `video_model`，不经过取址接口。因此「推荐页正常」不能作为签名链路可用的证据。
+
+### 7.2 分集详情：桌面画像不适用于详情接口
+
+| 组合 | 结果 |
+|---|---|
+| 74732 桌面画像 + `multi_video_detail/v1/` | HTTP 200 + 0 字节 |
+| 73932 版本族（Android v5 签名）+ `multi_video_detail/v1/` + preload 正文 | **`code=0`，859 集数字 vid** |
+
+详情接口与取址接口的可用组合**不同**：详情吃 Android 7.3.9.32 一族，取址吃桌面协议。
+v0.24.0 把两者都按桌面协议实现，直接导致「全集打不开」。
+
+### 7.3 取址：`video_model` 全线空包，`video_tab` 可用
+
+抓包原请求原样重放仍成功（17374 字节、`code=0`），说明服务端未封路径；改用本仓库签名后
+所有 `video_model` 组合（73932 / 74332 / 74732 × 旧新 license × 完整/精简头集合 × 两个域名 ×
+有/无抓包 token 与 Cookie）一律 0 字节。
+
+`GET /reading/bookapi/video_tab/multi_video_model/v1/` 用同一套 v5 签名稳定返回 17389 字节、
+`code=0`、5 档 `bytevc1` 片源。仓库原有的 `video_tab` 回退之所以一直失败，是因为它把空字节
+当作正文送进签名（摘要按 `MD5(空)` 计），而官方对无正文 GET 使用零摘要；分支判定与
+`x-medusa` 的正文摘要字段都因此不一致。
+
+### 7.4 桌面 `x-medusa` 的差值
+
+抓包 `x-medusa` 为 856 字符，本仓库 v5 实现为 676 字符，明文相差约 135 字节，对应
+`hg-go/pkg/crypto.BuildMedusaV5` 里设备信息 proto 的字段数量差异（桌面 openHarmony 画像
+比 Android 画像多出 rom / dpi / resolution / klink 等字段）。这批字段尚未逐条复现，
+因此 v0.24.1 改用不签正文的 `video_tab` 绕开，而不是补 medusa。

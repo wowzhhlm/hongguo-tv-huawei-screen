@@ -63,6 +63,19 @@ class PlaybackDeviceSession(
 
         fun recordEmptyPrimaryModel(now: Long) { emptyPrimaryModelAt = now }
 
+        /**
+         * 本进程是否已确认 `video_tab` 取址可用。
+         *
+         * 2026-12 起两个 `video_model` POST 入口对本仓库匿名身份只回 `HTTP 200 + 0 字节`，
+         * 而 `video_tab` 签名 GET 可用。首次播放仍按原顺序试一遍（保持既有回归契约），
+         * 成功一次后置位，后续分集直接走 GET，避免每集白等两次空响应。
+         */
+        @Volatile
+        var tabPreferred: Boolean = false
+            private set
+
+        fun recordTabPlayable() { tabPreferred = true }
+
         fun recordPlayablePrimaryModel() { emptyPrimaryModelAt = null }
 
         fun shouldDeferPlaybackPrefetch(now: Long): Boolean =

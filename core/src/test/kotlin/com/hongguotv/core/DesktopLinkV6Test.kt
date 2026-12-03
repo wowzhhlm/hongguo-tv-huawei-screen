@@ -81,4 +81,54 @@ class DesktopLinkV6Test {
             DesktopLinkV6.multiBody(listOf("111", "222")).toString(Charsets.UTF_8),
         )
     }
+
+    @Test fun detailBodyMatchesCapturedShape() {
+        // 2026-12-03 之后分集详情改走 `multi_video_detail/v1/` 的 preload 形态：
+        // 实测只有这一组合能取回全量 859 集，`video_detail/v1/` 的旧台账形态只回 3 条。
+        assertEquals(
+            """{"biz_param":{"detail_page_version":0,"disable_digg_stat":false,""" +
+                """"image_shrink_datas_str":"${DesktopLinkV6.IMAGE_SHRINK}","need_all_video_definition":false,""" +
+                """"need_mp4_align":false,"screen_width_px":"900","source":7,""" +
+                """"use_os_player":false,"use_server_dns":false},"dr_scene":"preload","series_id":"7695724906075409470"}""",
+            DesktopLinkV6.detailBody("7695724906075409470").toString(Charsets.UTF_8),
+        )
+        val request = DesktopLinkV6.detailRequest("7695724906075409470", values, values.getValue("device_id"), now)
+        assertEquals("/novel/player/multi_video_detail/v1/", request.url.encodedPath)
+        assertEquals(DesktopLinkV6.HOST, request.url.host)
+        // 详情走 7.3.9.32 的 Android v5 头集合（含 x-khronos）；桌面 7.4.7.32 的
+        // helios+medusa 形态只对取址接口有效，对详情接口一律回空包。
+        assertNotNull("Android v5 详情必须带 x-khronos", request.header("x-khronos"))
+        assertNotNull(request.header("x-helios"))
+    }
+
+    @Test fun parsesVideoDetailIntoOrderedNumericEpisodes() {
+        // 结构取自 2026-12-03 抓包 `data.video_data`：vid 为数字，vid_index 从 1 起。
+        val list = org.json.JSONArray()
+            .put(JSONObject().put("vid", "7695753996618714174").put("vid_index", 2))
+            .put(JSONObject().put("vid", "7695753830301961278").put("vid_index", 1))
+            .put(JSONObject().put("vid", "v1_webOnlyEpisode").put("vid_index", 3))
+        val video = JSONObject()
+            .put("series_title", "疯神镇妖官：那妖魔是楚大人第二季")
+            .put("series_cover", "https://p6-novel.byteimg.com/sample.image")
+            .put("series_intro", "简介")
+            .put("episode_right_text", "全859集")
+            .put("episode_cnt", 859)
+            .put("video_list", list)
+            .put("category_schema", org.json.JSONArray().put(JSONObject().put("name", "玄幻")).toString())
+        val root = JSONObject().put("code", 0)
+            .put("data", JSONObject().put("video_data", video))
+        val detail = DesktopLinkV6.parseDetail(root.toString(), "7695724906075409470")
+        assertEquals(listOf("7695753830301961278", "7695753996618714174"), detail.episodes)
+        assertEquals(859, detail.episodeCount)
+        assertEquals("全859集", detail.episodeRightText)
+        assertEquals("玄幻", detail.tags)
+    }
+
+    @Test(expected = PlaybackSourceException::class)
+    fun detailWithOnlyWebPlayerIdsIsRejected() {
+        val video = JSONObject().put("video_list", org.json.JSONArray()
+            .put(JSONObject().put("vid", "v1_Tsdqi61AKYEMSizbLUAO4NBTQv8")))
+        val root = JSONObject().put("code", 0).put("data", JSONObject().put("video_data", video))
+        DesktopLinkV6.parseDetail(root.toString(), "7695724906075409470")
+    }
 }

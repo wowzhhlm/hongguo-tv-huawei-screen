@@ -7,6 +7,379 @@ import okhttp3.OkHttpClient
 fun main(args: Array<String>) {
     val repository = if (args.contains("--http1")) ContentRepository(http = OkHttpClient.Builder()
         .protocols(listOf(okhttp3.Protocol.HTTP_1_1)).build()) else ContentRepository()
+    if (args.contains("--verify-series")) {
+        verifySeries(repository, args)
+        return
+    }
+    if (args.contains("--verify-fix")) {
+        verifyFix(repository, args)
+        return
+    }
+    if (args.contains("--play-tab")) {
+        playTab(args)
+        return
+    }
+    if (args.contains("--play-consist")) {
+        playConsist(args)
+        return
+    }
+    if (args.contains("--play-license")) {
+        playLicense(args)
+        return
+    }
+    if (args.contains("--play-android")) {
+        playAndroid(args)
+        return
+    }
+    if (args.contains("--play-matrix")) {
+        playMatrix(args)
+        return
+    }
+    if (args.contains("--v6-model")) {
+        // 判定 V6 播放取址在匿名身份下是否真的可用（推荐页能否播放取决于这条）。
+        val at = args.indexOf("--v6-model")
+        val videoId = args.getOrNull(at + 1)?.takeIf { it.matches(Regex("[0-9]{1,30}")) }
+            ?: error("用法: --v6-model <videoId>")
+        val session = PlaybackDeviceSession()
+        val repo = ContentRepository(playbackSession = session)
+        try {
+            val identity = session.profile(repo.http)
+            val profile = PlaybackDeviceProfiles.desktopV6
+            val values = identity.values.toMap() + profile.fields
+            val client = repo.http.newBuilder().cookieJar(okhttp3.CookieJar.NO_COOKIES).build()
+            val base = DesktopLinkV6.singleRequest(
+                videoId, values, values.getValue("device_id"), System.currentTimeMillis(),
+                cookie = identity.cookie, deviceToken = identity.deviceToken,
+            )
+            val request = when {
+                args.contains("--no-medusa") -> base.newBuilder().removeHeader("x-medusa").build()
+                args.contains("--no-helios") -> base.newBuilder().removeHeader("x-helios").build()
+                else -> base
+            }
+            println(
+                "v6-model headers; heliosLen=${request.header("x-helios")?.length}; " +
+                    "medusaLen=${request.header("x-medusa")?.length}; " +
+                    "stubLen=${request.header("x-ss-stub")?.length}; queryParams=${request.url.querySize}"
+            )
+            val line = runCatching {
+                RequestScope.execute(client.newCall(request)) { response ->
+                    val text = response.body?.string().orEmpty()
+                    val renditions = runCatching { DesktopLinkV6.parse(text, videoId) }.getOrElse { emptyList() }
+                    "http=${response.code}; bytes=${text.length}; renditions=${renditions.size}; " +
+                        "codecs=${renditions.map { it.codec }.distinct().joinToString(",")}"
+                }
+            }.getOrElse { "error=${it.javaClass.simpleName}: ${it.message?.take(80)}" }
+            println("v6-model result; token=${identity.deviceToken.isNotBlank()}; $line")
+        } finally {
+            repo.http.connectionPool.evictAll()
+            repo.http.dispatcher.executorService.shutdown()
+            repository.http.connectionPool.evictAll()
+            repository.http.dispatcher.executorService.shutdown()
+        }
+        return
+    }
+    if (args.contains("--v6-detail-hybrid")) {
+        // 头部混合实验：完全沿用抓包的头（含 token/cookie/trace-id），只把
+        // x-helios/x-medusa/x-ss-stub 换成本进程生成的签名，判定空包来自「缺头」还是「签名」。
+        val at = args.indexOf("--v6-detail-hybrid")
+        val seriesId = args.getOrNull(at + 1)?.takeIf { it.matches(Regex("[0-9]{1,30}")) }
+            ?: error("用法: --v6-detail-hybrid <seriesId>")
+        val root = org.json.JSONObject(
+            java.io.File("C:/Users/wowzh/Desktop/HttpShark12-3_18_49_42.har").readText()
+        )
+        val entries = root.getJSONObject("log").getJSONArray("entries")
+        var capturedUrl = ""
+        var capturedBody = ""
+        val capturedHeaders = linkedMapOf<String, String>()
+        for (i in 0 until entries.length()) {
+            val request = entries.optJSONObject(i)?.optJSONObject("request") ?: continue
+            if (!request.optString("url").contains("/novel/player/video_detail/v1/")) continue
+            capturedUrl = request.optString("url")
+            capturedBody = request.optJSONObject("postData")?.optString("text").orEmpty()
+            val headers = request.optJSONArray("headers") ?: continue
+            for (h in 0 until headers.length()) {
+                val row = headers.optJSONObject(h) ?: continue
+                val name = row.optString("name")
+                if (name.lowercase() in setOf("host", "content-length", "connection", "accept-encoding")) continue
+                capturedHeaders[name] = row.optString("value")
+            }
+            break
+        }
+        val query = capturedUrl.substringAfter('?', "").substringBefore('#')
+        val values = linkedMapOf<String, String>()
+        for (pair in query.split('&')) {
+            if (pair.isBlank()) continue
+            val key = java.net.URLDecoder.decode(pair.substringBefore('='), "UTF-8")
+            values[key] = java.net.URLDecoder.decode(pair.substringAfter('=', ""), "UTF-8")
+        }
+        val repo = ContentRepository()
+        try {
+            val signed = Signer(
+                clock = { System.currentTimeMillis() },
+                device = values,
+                mobileV5 = false,
+                desktopV6 = true,
+            ).signPlayback("https://${DesktopLinkV6.HOST}/novel/player/video_detail/v1/", values,
+                capturedBody.toByteArray(), now = System.currentTimeMillis())
+            val builder = okhttp3.Request.Builder().url(signed.url)
+            for ((k, v) in capturedHeaders) builder.header(k, v)
+            signed.headers.forEach { (k, v) -> builder.header(k, v) }
+            builder.post(capturedBody.toByteArray()
+                .toRequestBody("application/json".toMediaType()))
+            val line = runCatching {
+                RequestScope.execute(repo.http.newCall(builder.build())) { response ->
+                    val text = response.body?.string().orEmpty()
+                    "http=${response.code}; bytes=${text.length}"
+                }
+            }.getOrElse { "error=${it.javaClass.simpleName}: ${it.message?.take(80)}" }
+            println("v6-detail-hybrid result; bodyMatch=${capturedBody.contains(seriesId)}; $line")
+        } finally {
+            repo.http.connectionPool.evictAll()
+            repo.http.dispatcher.executorService.shutdown()
+        }
+        return
+    }
+    if (args.contains("--v6-detail-login")) {
+        // 判定详情接口是否强制登录：复用抓包里的 x-tt-token 与 Cookie（仅本机验证，
+        // 不打印任何凭据），签名仍由本进程生成。返回非空即证明空包是登录态导致。
+        val at = args.indexOf("--v6-detail-login")
+        val seriesId = args.getOrNull(at + 1)?.takeIf { it.matches(Regex("[0-9]{1,30}")) }
+            ?: error("用法: --v6-detail-login <seriesId>")
+        val har = java.io.File("C:/Users/wowzh/Desktop/HttpShark12-3_18_49_42.har")
+        val root = org.json.JSONObject(har.readText())
+        val entries = root.getJSONObject("log").getJSONArray("entries")
+        var token = ""
+        var cookie = ""
+        val captured = linkedMapOf<String, String>()
+        for (i in 0 until entries.length()) {
+            val entry = entries.optJSONObject(i) ?: continue
+            val request = entry.optJSONObject("request") ?: continue
+            val url = request.optString("url")
+            if (!url.contains("/novel/player/video_detail/v1/")) continue
+            val query = url.substringAfter('?', "").substringBefore('#')
+            for (pair in query.split('&')) {
+                val key = pair.substringBefore('=').let { java.net.URLDecoder.decode(it, "UTF-8") }
+                val value = pair.substringAfter('=', "").let { java.net.URLDecoder.decode(it, "UTF-8") }
+                if (key in setOf("device_id", "iid", "cdid", "oaid", "density_dpi")) captured[key] = value
+            }
+            val headers = request.optJSONArray("headers") ?: continue
+            for (h in 0 until headers.length()) {
+                val row = headers.optJSONObject(h) ?: continue
+                when (row.optString("name").lowercase()) {
+                    "x-tt-token" -> token = row.optString("value")
+                    "cookie" -> cookie = row.optString("value")
+                }
+            }
+            break
+        }
+        println("v6-detail-login creds; tokenPresent=${token.isNotBlank()}; cookiePresent=${cookie.isNotBlank()}")
+        val session = PlaybackDeviceSession()
+        val repo = ContentRepository(playbackSession = session)
+        try {
+            val identity = session.profile(repo.http)
+            val profile = PlaybackDeviceProfiles.desktopV6
+            // 登录 Cookie 由抓包提供；query 里的 device 字段仍用本机注册身份，避免身份串台。
+            // 完整复刻抓包身份：token 与 device_id 必须同源，否则服务端按异常客户端回空包。
+            val values = identity.values.toMap() + profile.fields + captured
+            val client = repo.http.newBuilder().cookieJar(okhttp3.CookieJar.NO_COOKIES).build()
+            val request = DesktopLinkV6.detailRequest(
+                seriesId, values, values.getValue("device_id"), System.currentTimeMillis(),
+                cookie = cookie, deviceToken = token,
+            )
+            println("v6-detail-login identity; capturedDevice=${captured["device_id"]?.take(4)}…")
+            val line = runCatching {
+                RequestScope.execute(client.newCall(request)) { response ->
+                    val text = response.body?.string().orEmpty()
+                    val code = runCatching { org.json.JSONObject(text).optInt("code", -1) }.getOrDefault(-1)
+                    val count = runCatching {
+                        org.json.JSONObject(text).optJSONObject("data")
+                            ?.optJSONObject("video_data")?.optJSONArray("video_list")?.length() ?: 0
+                    }.getOrDefault(0)
+                    "http=${response.code}; bytes=${text.length}; code=$code; videoList=$count"
+                }
+            }.getOrElse { "error=${it.javaClass.simpleName}: ${it.message?.take(80)}" }
+            println("v6-detail-login result; $line")
+        } finally {
+            repo.http.connectionPool.evictAll()
+            repo.http.dispatcher.executorService.shutdown()
+            repository.http.connectionPool.evictAll()
+            repository.http.dispatcher.executorService.shutdown()
+        }
+        return
+    }
+    if (args.contains("--detail-matrix2")) {
+        // 版本族 × license 组合矩阵：社区实现（73932 + Android v5）能否在匿名身份下
+        // 取到 multi_video_detail 的全量分集。body 用抓包/社区的 preload 形态。
+        val at = args.indexOf("--detail-matrix2")
+        val seriesId = args.getOrNull(at + 1)?.takeIf { it.matches(Regex("[0-9]{1,30}")) }
+            ?: error("用法: --detail-matrix2 <seriesId>")
+        val session = PlaybackDeviceSession()
+        val repo = ContentRepository(playbackSession = session)
+        try {
+            val identity = session.profile(repo.http)
+            val shrink = "W3siaW1hZ2VfdHlwZSI6MywiaW1hZ2Vfd2lkdGgiOjkwMCwic2hyaW5rX3R5cGUiOjN9LHsiaW1hZ2VfdHlwZSI6NCwiaW1hZ2Vfd2lkdGgiOjU0LCJzaHJpbmtfdHlwZSI6NH1d"
+            val body = """{"biz_param":{"detail_page_version":0,"disable_digg_stat":false,""" +
+                """"image_shrink_datas_str":"$shrink","need_all_video_definition":false,""" +
+                """"need_mp4_align":false,"screen_width_px":"900","source":7,""" +
+                """"use_os_player":false,"use_server_dns":false},"dr_scene":"preload","series_id":"$seriesId"}"""
+            val client = repo.http.newBuilder().cookieJar(okhttp3.CookieJar.NO_COOKIES).build()
+            val forms = listOf(
+                Triple("73932-v5", VendorConstants.device + mapOf(
+                    "version_code" to "73932", "version_name" to "7.3.9.32",
+                    "manifest_version_code" to "73932", "update_version_code" to "73932",
+                    "pv_player" to "73932"), true),
+                Triple("73932-desktopV6", VendorConstants.device + PlaybackDeviceProfiles.desktopV6.fields +
+                    mapOf("version_code" to "73932", "version_name" to "7.3.9.32",
+                        "manifest_version_code" to "73932", "update_version_code" to "73932",
+                        "pv_player" to "73932"), false),
+            )
+            for ((label, base, mobile) in forms) {
+                val values = LinkedHashMap(identity.values.toMap() + base)
+                val protocol = LinkedHashMap<String, String>()
+                for (key in listOf("need_personal_recommend","compliance_status","klink_egdi","device_type",
+                    "channel","device_model","resolution","density_dpi","cdid","rom_version","app_name",
+                    "app_version","os_version","language","version_code","version_name","iid","os_api",
+                    "os","aid","update_version_code","device_id","device_platform","package",
+                    "display_name","ssmix","device_brand","dragon_device_type","oaid")) {
+                    values[key]?.let { protocol[key] = it }
+                }
+                protocol.putIfAbsent("density_dpi", values["dpi"] ?: "500")
+                protocol.putIfAbsent("oaid", "")
+                val signed = Signer(
+                    clock = { System.currentTimeMillis() },
+                    device = protocol,
+                    mobileV5 = mobile,
+                    desktopV6 = !mobile && label.contains("desktopV6"),
+                ).signPlayback("https://${DesktopLinkV6.HOST}/novel/player/multi_video_detail/v1/",
+                    protocol, body.toByteArray(), now = System.currentTimeMillis())
+                val builder = okhttp3.Request.Builder().url(signed.url)
+                signed.headers.forEach { (k, v) -> builder.header(k, v) }
+                builder.header("User-Agent", VendorConstants.DESKTOP_V6_UA)
+                builder.header("Content-Type", "application/json")
+                builder.header("sdk-version", "2")
+                builder.header("x-xs-from-web", "0")
+                builder.header("x-vc-bdturing-sdk-version", "1.0.6")
+                builder.header("passport-sdk-version", "1")
+                if (identity.cookie.isNotBlank()) builder.header("Cookie", identity.cookie)
+                builder.post(body.toByteArray().toRequestBody("application/json".toMediaType()))
+                val line = runCatching {
+                    RequestScope.execute(client.newCall(builder.build())) { response ->
+                        val text = response.body?.string().orEmpty()
+                        val code = runCatching { org.json.JSONObject(text).optInt("code", -1) }.getOrDefault(-1)
+                        val count = runCatching {
+                            val data = org.json.JSONObject(text).optJSONObject("data")
+                            data?.optJSONObject(seriesId)?.optJSONObject("video_data")
+                                ?.optJSONArray("video_list")?.length() ?: 0
+                        }.getOrDefault(0)
+                        "http=${response.code}; bytes=${text.length}; code=$code; videoList=$count"
+                    }
+                }.getOrElse { "error=${it.javaClass.simpleName}: ${it.message?.take(80)}" }
+                println("detail-matrix2 form=$label; $line")
+                Thread.sleep(500)
+            }
+        } finally {
+            repo.http.connectionPool.evictAll()
+            repo.http.dispatcher.executorService.shutdown()
+            repository.http.connectionPool.evictAll()
+            repository.http.dispatcher.executorService.shutdown()
+        }
+        return
+    }
+    if (args.contains("--v6-detail-matrix")) {
+        // 详情接口形态矩阵：video_detail / multi_video_detail 两条匿名路径各发一次，
+        // 打印 HTTP 码、正文长度与业务码，用于区分「签名不过」与「必须登录」。
+        val at = args.indexOf("--v6-detail-matrix")
+        val seriesId = args.getOrNull(at + 1)?.takeIf { it.matches(Regex("[0-9]{1,30}")) }
+            ?: error("用法: --v6-detail-matrix <seriesId>")
+        val session = PlaybackDeviceSession()
+        val repo = ContentRepository(playbackSession = session)
+        try {
+            val identity = session.profile(repo.http)
+            val profile = PlaybackDeviceProfiles.desktopV6
+            val values = identity.values.toMap() + profile.fields
+            val client = repo.http.newBuilder().cookieJar(okhttp3.CookieJar.NO_COOKIES).build()
+            val shrink = "W3siaW1hZ2VfdHlwZSI6MywiaW1hZ2Vfd2lkdGgiOjkwMCwic2hyaW5rX3R5cGUiOjN9LHsiaW1hZ2VfdHlwZSI6NCwiaW1hZ2Vfd2lkdGgiOjU0LCJzaHJpbmtfdHlwZSI6NH1d"
+            val preloadBody = """{"biz_param":{"detail_page_version":0,"disable_digg_stat":false,""" +
+                """"image_shrink_datas_str":"$shrink","need_all_video_definition":false,""" +
+                """"need_mp4_align":false,"screen_width_px":"900","source":7,""" +
+                """"use_os_player":false,"use_server_dns":false},"dr_scene":"preload","series_id":"$seriesId"}"""
+            val bodies = listOf(
+                "/novel/player/multi_video_detail/v1/" to preloadBody,
+                "/novel/player/video_detail/v1/" to
+                    """{"series_id":"$seriesId","biz_param":{"source":4,"from_video_id":"","video_id_type":1,"detail_page_version":1}}""",
+            ) + (args.getOrNull(at + 2)?.takeIf { it.matches(Regex("[0-9]{1,30}")) }?.let { albumId ->
+                listOf("/novel/player/album_detail/v1/" to
+                    """{"album_id":"$albumId","biz_param":{"source":4},"need_video_detail_info":true}""")
+            } ?: emptyList()) + listOf(
+                "/novel/player/multi_video_detail/v1/" to
+                    """{"series_id":"$seriesId","biz_param":{"source":7}}""",
+                "/novel/player/album_detail/v1/" to
+                    """{"album_id":"$seriesId","biz_param":{"source":4},"need_video_detail_info":true}""",
+            )
+            for ((path, body) in bodies) {
+                val request = DesktopLinkV6.request(
+                    path, body.toByteArray(), values, values.getValue("device_id"),
+                    System.currentTimeMillis(), cookie = identity.cookie,
+                    deviceToken = identity.deviceToken,
+                )
+                val line = runCatching {
+                    RequestScope.execute(client.newCall(request)) { response ->
+                        val text = response.body?.string().orEmpty()
+                        val code = runCatching { org.json.JSONObject(text).optInt("code", -1) }.getOrDefault(-1)
+                        val videoList = runCatching {
+                            org.json.JSONObject(text).optJSONObject("data")
+                                ?.optJSONObject("video_data")?.optJSONArray("video_list")?.length() ?: 0
+                        }.getOrDefault(0)
+                        "http=${response.code}; bytes=${text.length}; code=$code; videoList=$videoList"
+                    }
+                }.getOrElse { "error=${it.javaClass.simpleName}: ${it.message?.take(80)}" }
+                println("v6-matrix path=$path; token=${identity.deviceToken.isNotBlank()}; $line")
+                Thread.sleep(400)
+            }
+        } finally {
+            repo.http.connectionPool.evictAll()
+            repo.http.dispatcher.executorService.shutdown()
+            repository.http.connectionPool.evictAll()
+            repository.http.dispatcher.executorService.shutdown()
+        }
+        return
+    }
+    if (args.contains("--v6-detail")) {
+        // V6 详情接口探针：验证 openHarmony/74732 画像 + 279266862 license 的签名能否
+        // 取到全量分集（视频详情 `POST /novel/player/video_detail/v1/`）。
+        // 输出仅含集数与首集长度，不打印地址、签名或凭据。
+        val at = args.indexOf("--v6-detail")
+        val seriesId = args.getOrNull(at + 1)?.takeIf { it.matches(Regex("[0-9]{1,30}")) }
+            ?: error("用法: --v6-detail <seriesId>")
+        val session = PlaybackDeviceSession()
+        val repo = ContentRepository(playbackSession = session)
+        try {
+            val identity = session.profile(repo.http)
+            val profile = PlaybackDeviceProfiles.desktopV6
+            val values = identity.values.toMap() + profile.fields
+            val request = DesktopLinkV6.detailRequest(
+                seriesId, values, values.getValue("device_id"), System.currentTimeMillis(),
+                cookie = identity.cookie, deviceToken = identity.deviceToken,
+            )
+            val client = repo.http.newBuilder().cookieJar(okhttp3.CookieJar.NO_COOKIES).build()
+            val text = DesktopLinkV6.fetch(client, request)
+            val detail = DesktopLinkV6.parseDetail(text, seriesId)
+            println(
+                "v6-detail ok; bytes=${text.length}; title=${detail.title}; " +
+                    "episodes=${detail.episodes.size}; episodeCnt=${detail.episodeCount}; " +
+                    "firstLen=${detail.episodes.firstOrNull()?.length ?: 0}; " +
+                    "firstIndex=${detail.episodes.firstOrNull()?.take(4)}"
+            )
+        } catch (problem: Exception) {
+            println("v6-detail error=${problem.javaClass.simpleName}: ${problem.message?.take(160)}")
+        } finally {
+            repo.http.connectionPool.evictAll()
+            repo.http.dispatcher.executorService.shutdown()
+            repository.http.connectionPool.evictAll()
+            repository.http.dispatcher.executorService.shutdown()
+        }
+        return
+    }
     if (args.contains("--issue61")) {
         try {
             for (keyword in listOf("无限白粥", "朕可是忠臣", "无限白粥")) {
@@ -1432,5 +1805,543 @@ private fun tabOldPathProbe(
         }
     } catch (problem: Exception) {
         "error=${problem.javaClass.simpleName}: ${problem.message?.take(80)}"
+    }
+}
+
+/**
+ * 播放取址身份矩阵：判定 `/novel/player/video_model/v1/` 返回 HTTP 200 + 0 字节
+ * 是「签名不被接受」还是「身份不被接受」。
+ *
+ * 四个变体共用同一份单集请求体与同一个签名实现，只换身份与版本族：
+ *  1. anon-74732   —— 本仓库匿名注册身份 + 桌面画像（现网降级链路用的就是这套）；
+ *  2. har-74732    —— 抓包 query 的原样身份 + 抓包 token/Cookie（签名仍本进程生成），
+ *                     能返回正文明签名可复现，失败则说明必须登录态；
+ *  3. anon-74732+token —— 匿名身份 + 抓包 token/Cookie，判定空包是否只卡登录态；
+ *  4. anon-73932   —— 匿名身份 + Android 7.3.9.32 版本族（详情接口已验证可用），
+ *                     判定播放是否也吃这一族。
+ */
+private fun playMatrix(args: Array<String>) {
+    val at = args.indexOf("--play-matrix")
+    val videoId = args.getOrNull(at + 1)?.takeIf { it.matches(Regex("[0-9]{1,30}")) }
+        ?: error("用法: --play-matrix <videoId>")
+    val har = java.io.File("C:/Users/wowzh/Desktop/HttpShark12-3_18_49_42.har")
+    val entries = org.json.JSONObject(har.readText()).getJSONObject("log").getJSONArray("entries")
+    val captured = LinkedHashMap<String, String>()
+    var token = ""
+    var cookie = ""
+    var capturedBytes = 0
+    for (i in 0 until entries.length()) {
+        val request = entries.optJSONObject(i)?.optJSONObject("request") ?: continue
+        val url = request.optString("url")
+        if (!url.contains("/novel/player/video_model/v1/")) continue
+        for (pair in url.substringAfter('?', "").substringBefore('#').split('&')) {
+            if (pair.isBlank()) continue
+            val key = java.net.URLDecoder.decode(pair.substringBefore('='), "UTF-8")
+            val value = java.net.URLDecoder.decode(pair.substringAfter('=', ""), "UTF-8")
+            captured[key] = value
+        }
+        val headers = request.optJSONArray("headers") ?: continue
+        for (h in 0 until headers.length()) {
+            val row = headers.optJSONObject(h) ?: continue
+            when (row.optString("name").lowercase()) {
+                "x-tt-token" -> token = row.optString("value")
+                "cookie" -> cookie = row.optString("value")
+            }
+        }
+        capturedBytes = (entries.optJSONObject(i)?.optJSONObject("response")
+            ?.optJSONObject("content")?.optString("text") ?: "").length
+        break
+    }
+    println("play-matrix har; token=${token.length}; cookie=${cookie.length}; " +
+        "identity=${captured["device_id"]?.take(4)}…; responseBytes=$capturedBytes")
+    val session = PlaybackDeviceSession()
+    val repo = ContentRepository(playbackSession = session)
+    val client = repo.http.newBuilder().cookieJar(okhttp3.CookieJar.NO_COOKIES).build()
+    try {
+        val identity = session.profile(repo.http)
+        val desktop = PlaybackDeviceProfiles.desktopV6.fields
+        val android73932 = VendorConstants.device + mapOf(
+            "version_code" to "73932", "version_name" to "7.3.9.32",
+            "manifest_version_code" to "73932", "update_version_code" to "73932",
+            "pv_player" to "73932",
+        )
+        val anon = identity.values.toMap()
+        val variants = listOf(
+            Quad("anon-74732", anon + desktop, "", "", false),
+            Quad("har-74732", LinkedHashMap(captured), cookie, token, false),
+            Quad("anon-74732+token", anon + desktop, cookie, token, false),
+            Quad("anon-73932", anon + android73932, identity.cookie, identity.deviceToken, true),
+        )
+        for (variant in variants) {
+            val values = LinkedHashMap(variant.values)
+            val request = DesktopLinkV6.singleRequest(
+                videoId, values, values["device_id"] ?: "", System.currentTimeMillis(),
+                cookie = variant.cookie, deviceToken = variant.token, androidV5 = variant.androidV5,
+            )
+            val line = runCatching {
+                RequestScope.execute(client.newCall(request)) { response ->
+                    val text = response.body?.string().orEmpty()
+                    val code = runCatching {
+                        org.json.JSONObject(text).optInt("code", -1)
+                    }.getOrDefault(-1)
+                    val renditions = runCatching { DesktopLinkV6.parse(text, videoId) }
+                        .getOrElse { emptyList() }
+                    "http=${response.code}; bytes=${text.length}; code=$code; " +
+                        "renditions=${renditions.size}; codecs=${renditions.map { it.codec }.distinct()}"
+                }
+            }.getOrElse { "error=${it.javaClass.simpleName}: ${it.message?.take(90)}" }
+            println("play-matrix form=${variant.label}; $line")
+            Thread.sleep(400)
+        }
+    } finally {
+        repo.http.connectionPool.evictAll()
+        repo.http.dispatcher.executorService.shutdown()
+    }
+}
+
+private data class Quad(
+    val label: String,
+    val values: Map<String, String>,
+    val cookie: String,
+    val token: String,
+    val androidV5: Boolean,
+)
+
+/**
+ * Android v5 单集取址探针：复刻社区在跑的现网形态（`reading.snssdk.com` +
+ * 明文单集正文 + v5 Medusa/Helios/Khronos 签名 + 注册身份），用于判定
+ * 「搜索/排行榜不能播放」是版本族问题还是头集合问题。
+ *
+ * 请求参数与社区一致：query 用 73932 / 7.3.9.32 一族，UA 用 71332，
+ * 正文 `content_type=1` + `video_platform=1024`（与桌面版 content_type=1004 不同）。
+ */
+private fun playAndroid(args: Array<String>) {
+    val at = args.indexOf("--play-android")
+    val videoId = args.getOrNull(at + 1)?.takeIf { it.matches(Regex("[0-9]{1,30}")) }
+        ?: error("用法: --play-android <videoId>")
+    val session = PlaybackDeviceSession()
+    val repo = ContentRepository(playbackSession = session)
+    val client = repo.http.newBuilder().cookieJar(okhttp3.CookieJar.NO_COOKIES).build()
+    val body = ("""{"video_id":"$videoId","content_type":1,"biz_param":{"detail_page_version":0,""" +
+        """"device_level":3,"disable_digg_stat":false,"need_all_video_definition":true,""" +
+        """"need_mp4_align":false,"use_os_player":false,"use_server_dns":false,"video_platform":1024}}""")
+        .toByteArray()
+    try {
+        val identity = session.profile(repo.http)
+        println("play-android identity; device=${identity.values["device_id"]?.take(4)}…; " +
+            "tag=${identity.profileTag}; uaVersion=${identity.videoUa.substringAfter('/').substringBefore(' ')}")
+        val families = listOf(
+            Triple("73932", "7.3.9.32", "https://reading.snssdk.com/novel/player/video_model/v1/"),
+            Triple("74332", "7.4.3.32", "https://reading.snssdk.com/novel/player/video_model/v1/"),
+            Triple("73932", "7.3.9.32",
+                "https://api5-normal-sinfonlineb.fqnovel.com/novel/player/video_model/v1/"),
+        )
+        for ((code, name, base) in families) {
+            val values = LinkedHashMap(identity.values.toMap() + VendorConstants.device + mapOf(
+                "version_code" to code, "version_name" to name,
+                "manifest_version_code" to code, "update_version_code" to code,
+                "pv_player" to code,
+            ))
+            val now = System.currentTimeMillis()
+            val signed = runCatching {
+                Signer(clock = { now }, device = values, mobileV5 = true)
+                    .signPlayback(base, values, body, now = now)
+            }.getOrNull()
+            if (signed == null) {
+                println("play-android form=$code; signError=签名分支抖动失败")
+                continue
+            }
+            val builder = okhttp3.Request.Builder().url(signed.url)
+            signed.headers.forEach { (k, v) -> if (k != "User-Agent") builder.header(k, v) }
+            builder.header("User-Agent", VendorConstants.VIDEO_UA)
+            builder.header("x-tt-request-tag", "t=0;n=0")
+            builder.header("passport-sdk-version", "50561")
+            builder.header("x-vc-bdturing-sdk-version", "3.7.2.cn")
+            builder.header("x-tt-dt", "")
+            if (identity.cookie.isNotBlank()) builder.header("Cookie", identity.cookie)
+            builder.post(body.toRequestBody("application/json; charset=UTF-8".toMediaType()))
+            val line = runCatching {
+                RequestScope.execute(client.newCall(builder.build())) { response ->
+                    val text = response.body?.string().orEmpty()
+                    val code2 = runCatching {
+                        org.json.JSONObject(text).let { it.optInt("code", it.optInt("Code", -1)) }
+                    }.getOrDefault(-1)
+                    val renditions = runCatching { DesktopLinkV6.parse(text, videoId) }
+                        .getOrElse { emptyList() }
+                    "http=${response.code}; bytes=${text.length}; code=$code2; " +
+                        "renditions=${renditions.size}; codecs=${renditions.map { it.codec }.distinct()}"
+                }
+            }.getOrElse { "error=${it.javaClass.simpleName}: ${it.message?.take(90)}" }
+            println("play-android form=$code host=${base.substringAfter("//").substringBefore("/")}; $line")
+            Thread.sleep(500)
+        }
+    } finally {
+        repo.http.connectionPool.evictAll()
+        repo.http.dispatcher.executorService.shutdown()
+    }
+}
+
+/**
+ * license × 头集合 × 画像 对照：判定播放空包是哪一维被拒。
+ *
+ * 背景：同一套 v5 签名在 `multi_video_detail` 上能取回 859 集，但换成
+ * `video_model` 一律 HTTP 200 + 0 字节。三个候选变量——
+ *  1. license（旧 646637794 是否已被播放接口作废，需要 279266862）；
+ *  2. 头集合（是否必须像桌面抓包那样只带 helios + medusa）；
+ *  3. 设备画像（Android 7.3.9.32 还是桌面 openHarmony 7.4.7.32）。
+ * 每个变体只改一维，其余保持与已经跑通的详情请求一致。
+ */
+private fun playLicense(args: Array<String>) {
+    val at = args.indexOf("--play-license")
+    val videoId = args.getOrNull(at + 1)?.takeIf { it.matches(Regex("[0-9]{1,30}")) }
+        ?: error("用法: --play-license <videoId>")
+    val session = PlaybackDeviceSession()
+    val repo = ContentRepository(playbackSession = session)
+    val client = repo.http.newBuilder().cookieJar(okhttp3.CookieJar.NO_COOKIES).build()
+    val androidBody = ("""{"video_id":"$videoId","content_type":1,"biz_param":{"detail_page_version":0,""" +
+        """"device_level":3,"disable_digg_stat":false,"need_all_video_definition":true,""" +
+        """"need_mp4_align":false,"use_os_player":false,"use_server_dns":false,"video_platform":1024}}""")
+        .toByteArray()
+    val desktopBody = DesktopLinkV6.singleBody(videoId)
+    try {
+        val identity = session.profile(repo.http)
+        val android73932 = VendorConstants.device + mapOf(
+            "version_code" to "73932", "version_name" to "7.3.9.32",
+            "manifest_version_code" to "73932", "update_version_code" to "73932",
+            "pv_player" to "73932",
+        )
+        data class Form(
+            val label: String,
+            val base: String,
+            val values: Map<String, String>,
+            val body: ByteArray,
+            val license: String?,
+            val onlyHeliosMedusa: Boolean,
+            val ua: String,
+        )
+        val forms = listOf(
+            Form("android-old-license",
+                "https://reading.snssdk.com/novel/player/video_model/v1/",
+                identity.values.toMap() + android73932, androidBody, null, false, VendorConstants.VIDEO_UA),
+            Form("android-new-license",
+                "https://reading.snssdk.com/novel/player/video_model/v1/",
+                identity.values.toMap() + android73932, androidBody, V5Constants.licenseDesktop, false,
+                VendorConstants.VIDEO_UA),
+            Form("android-new-license-helios-only",
+                "https://reading.snssdk.com/novel/player/video_model/v1/",
+                identity.values.toMap() + android73932, androidBody, V5Constants.licenseDesktop, true,
+                VendorConstants.VIDEO_UA),
+            Form("desktop-hdr-android-license",
+                "https://${DesktopLinkV6.HOST}/novel/player/video_model/v1/",
+                identity.values.toMap() + PlaybackDeviceProfiles.desktopV6.fields + mapOf(
+                    "version_code" to "73932", "version_name" to "7.3.9.32",
+                    "manifest_version_code" to "73932", "update_version_code" to "73932",
+                    "pv_player" to "73932"),
+                desktopBody, null, false, VendorConstants.DESKTOP_V6_UA),
+        )
+        for (form in forms) {
+            val now = System.currentTimeMillis()
+            val values = LinkedHashMap(form.values)
+            val signed = runCatching {
+                Signer(
+                    clock = { now }, device = values, mobileV5 = true,
+                    licenseOverride = form.license,
+                ).signPlayback(form.base, values, form.body, now = now)
+            }.getOrNull()
+            if (signed == null) {
+                println("play-license form=${form.label}; signError=分支抖动失败")
+                continue
+            }
+            val builder = okhttp3.Request.Builder().url(signed.url)
+            val keep = if (form.onlyHeliosMedusa) setOf("x-helios", "x-medusa", "Content-Type", "x-ss-stub")
+            else signed.headers.keys
+            signed.headers.forEach { (k, v) -> if (k in keep) builder.header(k, v) }
+            builder.header("User-Agent", form.ua)
+            builder.header("sdk-version", "2")
+            builder.header("x-xs-from-web", "0")
+            builder.header("x-vc-bdturing-sdk-version", "1.0.6")
+            builder.header("passport-sdk-version", "1")
+            builder.header("x-tt-request-tag", "t=0;n=0")
+            builder.header("x-tt-dt", "")
+            if (identity.cookie.isNotBlank()) builder.header("Cookie", identity.cookie)
+            if (identity.deviceToken.isNotBlank()) builder.header("x-tt-token", identity.deviceToken)
+            builder.post(form.body.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            val line = runCatching {
+                RequestScope.execute(client.newCall(builder.build())) { response ->
+                    val text = response.body?.string().orEmpty()
+                    val code = runCatching {
+                        org.json.JSONObject(text).let { it.optInt("code", it.optInt("Code", -1)) }
+                    }.getOrDefault(-1)
+                    "http=${response.code}; bytes=${text.length}; code=$code"
+                }
+            }.getOrElse { "error=${it.javaClass.simpleName}: ${it.message?.take(90)}" }
+            println("play-license form=${form.label}; $line")
+            Thread.sleep(600)
+        }
+    } finally {
+        repo.http.connectionPool.evictAll()
+        repo.http.dispatcher.executorService.shutdown()
+    }
+}
+
+/**
+ * 身份自洽性对照：query 设备字段、UA、注册身份三者必须同源（社区实测结论）。
+ * 前面的探针把 `VendorConstants.device` 叠到注册身份上，机型/版本与注册时不一致，
+ * 服务端会按异常客户端回空包。这里四个变体只用注册画像本身的字段，只换接口。
+ */
+private fun playConsist(args: Array<String>) {
+    val at = args.indexOf("--play-consist")
+    val videoId = args.getOrNull(at + 1)?.takeIf { it.matches(Regex("[0-9]{1,30}")) }
+        ?: error("用法: --play-consist <videoId>")
+    val session = PlaybackDeviceSession()
+    val repo = ContentRepository(playbackSession = session)
+    val client = repo.http.newBuilder().cookieJar(okhttp3.CookieJar.NO_COOKIES).build()
+    try {
+        val identity = session.profile(repo.http)
+        val values = LinkedHashMap(identity.values)
+        println("play-consist identity; tag=${identity.profileTag}; " +
+            "device=${values["device_id"]?.take(4)}…; model=${values["device_type"]}; " +
+            "vc=${values["version_code"]}; token=${identity.deviceToken.isNotBlank()}")
+        val androidBody = ("""{"video_id":"$videoId","content_type":1,"biz_param":{"detail_page_version":0,""" +
+            """"device_level":3,"disable_digg_stat":false,"need_all_video_definition":true,""" +
+            """"need_mp4_align":false,"use_os_player":false,"use_server_dns":false,"video_platform":1024}}""")
+            .toByteArray()
+        val single = "https://reading.snssdk.com/novel/player/video_model/v1/"
+        val desktop = "https://${DesktopLinkV6.HOST}/novel/player/video_model/v1/"
+        suspend fun unused() = Unit
+        val cases = listOf(
+            Case("reading-single", single, values, androidBody, false, identity.videoUa),
+            Case("b-single-desktopbody", desktop, values, DesktopLinkV6.singleBody(videoId), false,
+                VendorConstants.DESKTOP_V6_UA),
+            Case("b-multi-desktopbody", "https://${DesktopLinkV6.HOST}/novel/player/multi_video_model/v1/",
+                values, DesktopLinkV6.multiBody(listOf(videoId)), false, VendorConstants.DESKTOP_V6_UA),
+        )
+        for (case in cases) {
+            val now = System.currentTimeMillis()
+            val signed = runCatching {
+                Signer(clock = { now }, device = case.values, mobileV5 = true)
+                    .signPlayback(case.base, case.values, case.body, now = now)
+            }.getOrNull()
+            if (signed == null) {
+                println("play-consist form=${case.label}; signError=分支抖动失败")
+                continue
+            }
+            val builder = okhttp3.Request.Builder().url(signed.url)
+            signed.headers.forEach { (k, v) -> if (k != "User-Agent") builder.header(k, v) }
+            builder.header("User-Agent", case.ua)
+            builder.header("x-tt-request-tag", "t=0;n=0")
+            builder.header("passport-sdk-version", "50561")
+            builder.header("x-vc-bdturing-sdk-version", "3.7.2.cn")
+            builder.header("x-tt-dt", "")
+            if (identity.cookie.isNotBlank()) builder.header("Cookie", identity.cookie)
+            builder.post(case.body.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            val line = runCatching {
+                RequestScope.execute(client.newCall(builder.build())) { response ->
+                    val text = response.body?.string().orEmpty()
+                    val code = runCatching {
+                        org.json.JSONObject(text).let { it.optInt("code", it.optInt("Code", -1)) }
+                    }.getOrDefault(-1)
+                    "http=${response.code}; bytes=${text.length}; code=$code"
+                }
+            }.getOrElse { "error=${it.javaClass.simpleName}: ${it.message?.take(90)}" }
+            println("play-consist form=${case.label}; $line")
+            Thread.sleep(600)
+        }
+        // video_tab：签名 GET、无正文，社区把它当空响应后的恢复路径。
+        val tabValues = LinkedHashMap(values + mapOf(
+            "video_id" to videoId, "video_id_type" to "0", "device_level" to "1",
+            "need_all_video_definition" to "1", "need_mp4_align" to "0", "use_os_player" to "0",
+            "video_platform" to "1024", "source" to "0", "from_video_id" to "",
+        ))
+        val tabBase = "https://${DesktopLinkV6.HOST}/reading/bookapi/video_tab/multi_video_model/v1/"
+        val now = System.currentTimeMillis()
+        val tab = runCatching {
+            Signer(clock = { now }, device = tabValues, mobileV5 = true)
+                .signPlayback(tabBase, tabValues, null, now = now)
+        }.getOrNull()
+        if (tab != null) {
+            val builder = okhttp3.Request.Builder().url(tab.url)
+            tab.headers.forEach { (k, v) -> if (k != "User-Agent") builder.header(k, v) }
+            builder.header("User-Agent", identity.videoUa)
+            if (identity.cookie.isNotBlank()) builder.header("Cookie", identity.cookie)
+            builder.get()
+            val line = runCatching {
+                RequestScope.execute(client.newCall(builder.build())) { response ->
+                    val text = response.body?.string().orEmpty()
+                    val code = runCatching {
+                        org.json.JSONObject(text).let { it.optInt("code", it.optInt("Code", -1)) }
+                    }.getOrDefault(-1)
+                    "http=${response.code}; bytes=${text.length}; code=$code"
+                }
+            }.getOrElse { "error=${it.javaClass.simpleName}: ${it.message?.take(90)}" }
+            println("play-consist form=video-tab; $line")
+        }
+    } finally {
+        repo.http.connectionPool.evictAll()
+        repo.http.dispatcher.executorService.shutdown()
+    }
+}
+
+private data class Case(
+    val label: String,
+    val base: String,
+    val values: Map<String, String>,
+    val body: ByteArray,
+    val androidV5: Boolean,
+    val ua: String,
+)
+
+/**
+ * `video_tab` 取址结果结构探针：确认这条唯一跑通的路径是否带本集 `video_model`，
+ * 以及片源是内联 `video_list` 还是只给 `encrypt_info`（需要 CENC 派生）。
+ */
+private fun playTab(args: Array<String>) {
+    val at = args.indexOf("--play-tab")
+    val videoId = args.getOrNull(at + 1)?.takeIf { it.matches(Regex("[0-9]{1,30}")) }
+        ?: error("用法: --play-tab <videoId>")
+    val session = PlaybackDeviceSession()
+    val repo = ContentRepository(playbackSession = session)
+    val client = repo.http.newBuilder().cookieJar(okhttp3.CookieJar.NO_COOKIES).build()
+    try {
+        val identity = session.profile(repo.http)
+        val values = LinkedHashMap(identity.values + mapOf(
+            "video_id" to videoId, "video_id_type" to "0", "device_level" to "1",
+            "need_all_video_definition" to "1", "need_mp4_align" to "0", "use_os_player" to "0",
+            "video_platform" to "1024", "source" to "0", "from_video_id" to "",
+        ))
+        val base = "https://${DesktopLinkV6.HOST}/reading/bookapi/video_tab/multi_video_model/v1/"
+        val now = System.currentTimeMillis()
+        val signed = Signer(clock = { now }, device = values, mobileV5 = true)
+            .signPlayback(base, values, null, now = now)
+        val builder = okhttp3.Request.Builder().url(signed.url)
+        signed.headers.forEach { (k, v) -> if (k != "User-Agent") builder.header(k, v) }
+        builder.header("User-Agent", identity.videoUa)
+        if (identity.cookie.isNotBlank()) builder.header("Cookie", identity.cookie)
+        builder.get()
+        val text = RequestScope.execute(client.newCall(builder.build())) { response ->
+            response.body?.string().orEmpty()
+        }
+        println("play-tab bytes=${text.length}")
+        val root = org.json.JSONObject(text)
+        val data = root.optJSONObject("data") ?: org.json.JSONObject()
+        println("play-tab data.keys=${data.keys().asSequence().toList()}")
+        val inner = data.optJSONObject("video_model_data")
+        if (inner != null) {
+            println("play-tab video_model_data.keys=${inner.keys().asSequence().take(10).toList()}")
+            val first = inner.optJSONObject(videoId)
+                ?: inner.keys().asSequence().mapNotNull { inner.optJSONObject(it) }.firstOrNull()
+            println("play-tab first.keys=${first?.keys()?.asSequence()?.toList()}")
+            val nested = first?.opt("video_model")
+            val nestedObj = when (nested) {
+                is org.json.JSONObject -> nested
+                is String -> runCatching { org.json.JSONObject(nested) }.getOrNull()
+                else -> null
+            }
+            println("play-tab nestedModel.keys=${nestedObj?.keys()?.asSequence()?.toList()}")
+            val rows = nestedObj?.optJSONArray("video_list")
+            println("play-tab nestedModel.video_list=${rows?.length() ?: -1}")
+            if (rows != null) for (i in 0 until rows.length()) {
+                val row = rows.optJSONObject(i) ?: continue
+                println("play-tab row[$i].keys=${row.keys().asSequence().toList()}")
+                if (i == 0) println("play-tab row[0]=${row.toString().take(700)}")
+            }
+        }
+        val group = data.optJSONObject("1004") ?: data
+        println("play-tab group.keys=${group.keys().asSequence().take(10).toList()}")
+        val entry = group.optJSONObject(videoId) ?: group.optJSONObject("video_model")
+        println("play-tab entry.keys=${entry?.keys()?.asSequence()?.toList()}")
+        val modelRaw = entry?.opt("video_model") ?: entry
+        val model = when (modelRaw) {
+            is org.json.JSONObject -> modelRaw
+            is String -> runCatching { org.json.JSONObject(modelRaw) }.getOrNull()
+            else -> null
+        }
+        println("play-tab model.keys=${model?.keys()?.asSequence()?.toList()}")
+        val list = model?.optJSONArray("video_list")
+        println("play-tab video_list.size=${list?.length() ?: -1}")
+        if (list != null) for (i in 0 until list.length()) {
+            val row = list.optJSONObject(i) ?: continue
+            val main = row.optString("main_url").take(60)
+            val backupCount = row.optJSONArray("backup_url")?.length() ?: 0
+            val info = row.optJSONObject("encrypt_info")
+            println("play-tab [$i] codec=${row.optString("codec_type")}; q=${row.optString("definition")}; " +
+                "w=${row.optInt("width")}x${row.optInt("height")}; encrypt=${info?.optBoolean("encrypt")}; " +
+                "main=$main…; backups=$backupCount; size=${row.optLong("size")}")
+        }
+        val renditions = runCatching { PlaybackModels.renditions(model ?: org.json.JSONObject()) }
+            .getOrElse { emptyList() }
+        println("play-tab renditions=${renditions.size}; codecs=${renditions.map { it.codec }.distinct()}; " +
+            "qualities=${renditions.map { it.quality }.distinct().sorted()}")
+    } finally {
+        repo.http.connectionPool.evictAll()
+        repo.http.dispatcher.executorService.shutdown()
+    }
+}
+
+/**
+ * 端到端验收：详情（分集列表）+ 首集取址，走的都是生产代码路径。
+ * 用于替换真实设备上的「全集打不开 / 搜索排行榜不能播放」两项复现。
+ */
+private fun verifyFix(repo: ContentRepository, args: Array<String>) {
+    val at = args.indexOf("--verify-fix")
+    val seriesId = args.getOrNull(at + 1)?.takeIf { it.matches(Regex("[0-9]{1,30}")) }
+        ?: error("用法: --verify-fix <seriesId> [videoId]")
+    val forcedVideo = args.getOrNull(at + 2)?.takeIf { it.matches(Regex("[0-9]{1,30}")) }
+    try {
+        val detail = runCatching { repo.detail(seriesId) }
+        detail.exceptionOrNull()?.let {
+            println("verify-fix detail; error=${it.javaClass.simpleName}: ${it.message?.take(120)}")
+        }
+        val episodes = detail.getOrNull()?.episodes.orEmpty()
+        if (detail.isSuccess) {
+            println("verify-fix detail; title=${detail.getOrThrow().series.title}; episodes=${episodes.size}; " +
+                "first=${episodes.firstOrNull()?.take(6)}…; last=${episodes.lastOrNull()?.take(6)}…")
+        }
+        val target = forcedVideo ?: episodes.firstOrNull() ?: return
+        val started = System.currentTimeMillis()
+        val ladder = runCatching { repo.streamLadderWithBackup(target) }
+        val cost = System.currentTimeMillis() - started
+        ladder.exceptionOrNull()?.let {
+            println("verify-fix ladder; target=${target.take(6)}…; cost=${cost}ms; " +
+                "error=${it.javaClass.simpleName}: ${it.message?.take(120)}")
+            return
+        }
+        val rows = ladder.getOrThrow().renditions
+        println("verify-fix ladder; target=${target.take(6)}…; cost=${cost}ms; tiers=${rows.size}; " +
+            "qualities=${rows.map { it.quality }}; codecs=${rows.map { it.codec }}; " +
+            "keyed=${rows.count { it.key != null }}")
+    } finally {
+        repo.http.connectionPool.evictAll()
+        repo.http.dispatcher.executorService.shutdown()
+    }
+}
+
+/**
+ * 连续取址验收：第一集走完「主模型 → default → video_tab」全链路，
+ * 第二集应命中 video_tab 快速路径（耗时明显下降），验证会话内标记生效。
+ */
+private fun verifySeries(repo: ContentRepository, args: Array<String>) {
+    val at = args.indexOf("--verify-series")
+    val seriesId = args.getOrNull(at + 1)?.takeIf { it.matches(Regex("[0-9]{1,30}")) }
+        ?: error("用法: --verify-series <seriesId>")
+    try {
+        val detail = repo.detail(seriesId)
+        println("verify-series detail; title=${detail.series.title}; episodes=${detail.episodes.size}")
+        for ((index, video) in detail.episodes.take(3).withIndex()) {
+            val started = System.currentTimeMillis()
+            val outcome = runCatching { repo.streamLadderWithBackup(video) }
+            val cost = System.currentTimeMillis() - started
+            outcome.exceptionOrNull()?.let {
+                println("verify-series ep${index + 1}; cost=${cost}ms; " +
+                    "error=${it.javaClass.simpleName}: ${it.message?.take(100)}")
+                return@let
+            }
+            val rows = outcome.getOrThrow().renditions
+            println("verify-series ep${index + 1}; cost=${cost}ms; tiers=${rows.size}; " +
+                "quality=${rows.map { it.quality }}; codec=${rows.map { it.codec }}")
+        }
+    } finally {
+        repo.http.connectionPool.evictAll()
+        repo.http.dispatcher.executorService.shutdown()
     }
 }
