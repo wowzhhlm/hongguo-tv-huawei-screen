@@ -42,15 +42,9 @@ internal class HomeFeedScreen(
     private val onSpeedChange: (Float) -> Unit = {},
     private val onQualityChange: (Int) -> Unit = {},
     private val openEpisodes: (Series) -> Unit = {},
-    // 互动统计：返回真实评论数；无法获取时返回 null，界面不显示占位假数。默认关闭以保持测试替身兼容。
-    private val socialStats: (Series, String) -> Long? = { _, _ -> null },
 ) : LinearLayout(activity), Closeable {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newFixedThreadPool(2)
-    // 互动数据探测是可选的慢网络读取（两次公开网页请求，最长 20 秒）。它与播放取流
-    // 若共用 worker，网络拥塞时会占满 2 个线程，令播放请求排队超时、误报空响应并触发
-    // 自动恢复。改用独立单线程池，保证社交探测永远不会阻塞播放/预加载。
-    private val socialWorker = Executors.newSingleThreadExecutor()
     private var generation = 0
     private var scope: RequestScope? = null
     private var job: java.util.concurrent.Future<*>? = null
@@ -116,34 +110,16 @@ internal class HomeFeedScreen(
     private var relatedProbe: Runnable? = null
     private var relatedScope: RequestScope? = null
     private var relatedJob: java.util.concurrent.Future<*>? = null
-    // 右侧互动栏：只展示可真实获取的数据（评论数、收藏状态），不编造点赞/收藏总数。
-    private val commentCounts = linkedMapOf<String, Long>()
-    private var socialScope: RequestScope? = null
-    private var socialJob: java.util.concurrent.Future<*>? = null
-    private lateinit var commentCountView: TextView
-    private lateinit var favoriteCountView: TextView
-
-    private fun probeSocial(series: Series?) {
-        socialScope?.cancel()
-        socialJob?.cancel(true)
-        if (series == null || commentCounts.containsKey(series.id)) {
-            paintSocial()
-            return
-        }
-        val requestScope = RequestScope()
-        socialScope = requestScope
-        val episodeId = clip?.episodeId.orEmpty()
-        socialJob = socialWorker.submit {
-            val count = runCatching { requestScope.run { socialStats(series, episodeId) } }.getOrNull()
-            main.post {
-                if (!closed && active && state.current?.id == series.id && socialScope === requestScope && count != null) {
-                    commentCounts[series.id] = count
-                    while (commentCounts.size > 24) commentCounts.remove(commentCounts.keys.first())
-                    paintSocial()
-                }
-            }
-        }
+    // 简介区热度行：只用服务端真实返回的追剧人数与播放量，任一项取不到就不显示那一项，
+    // 两项都取不到整行隐藏——不编造点赞/收藏总数。
+    private val heatRow = LinearLayout(activity).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        isFocusable = false
+        visibility = View.GONE
     }
+    private val favoriteTotalView = label("", 13f, HEAT_FAVORITE)
+    private val playTotalView = label("", 13f, HEAT_PLAY)
 
     private fun probeRelated(series: Series?) {
         relatedProbe?.let(main::removeCallbacks)
@@ -223,55 +199,34 @@ internal class HomeFeedScreen(
 
     private fun lp(w: Int = -1, h: Int = -2) = LayoutParams(w, h)
 
-    private fun socialIcon(glyph: String, captionView: TextView): TextView =
-        label(glyph, 20f, Color.WHITE).apply {
-            gravity = Gravity.CENTER
-            isFocusable = false
-            setPadding(0, dp(6), 0, 0)
-            captionView.gravity = Gravity.CENTER
-            captionView.setTextColor(Color.WHITE)
-            captionView.textSize = 12f
-            captionView.isFocusable = false
-            captionView.setPadding(0, dp(2), 0, dp(10))
-        }
-
-    private fun buildSocialRail() {
-        val rail =
-            LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER_HORIZONTAL
-                isFocusable = false
-                background = TvStyle.shape(activity, Color.argb(150, 8, 11, 16), radius = 20)
-                setPadding(dp(10), dp(10), dp(10), dp(6))
-            }
-        commentCountView = label("…", 12f, Color.WHITE).apply { tag = "social:comments" }
-        favoriteCountView = label("…", 12f, Color.WHITE).apply { tag = "social:favorite" }
-        rail.addView(socialIcon("评", commentCountView))
-        rail.addView(commentCountView)
-        rail.addView(socialIcon("藏", favoriteCountView))
-        rail.addView(favoriteCountView)
-        stage.addView(
-            rail,
-            FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL).apply {
-                rightMargin = dp(12)
-            },
-        )
-        paintSocial()
-    }
-
-    private fun paintSocial() {
-        if (!::commentCountView.isInitialized) return
-        val series = state.current
-        commentCountView.text =
-            series?.id?.let { commentCounts[it] }?.let { formatCount(it) } ?: ""
-        favoriteCountView.text = series?.id?.let { favoriteLabel(it) } ?: ""
-    }
-
-    private fun formatCount(value: Long): String =
+    /** 热度数字：万级保留一位小数，千万级起取整，避免电视屏上出现「1055.2万」这类噪声。 */
+    private fun heatText(value: Long): String =
         when {
-            value >= 10000 -> "%.1f万".format(value / 10000.0)
+            value >= 100_000_000 -> "%.1f亿".format(value / 100_000_000.0)
+            value >= 10_000_000 -> "%d万".format(value / 10_000)
+            value >= 10_000 -> "%.1f万".format(value / 10_000.0)
             else -> value.toString()
         }
+
+    /**
+     * 简介区热度行：`❤ 3.9万  ★ 233.6万`。
+     *
+     * 只渲染 `Series.followers` / `Series.plays` 里真实存在的值（0 视为服务端未提供），
+     * 两项都缺就整行隐藏。旧版右侧竖排「评 / 藏」栏已按实机反馈移除。
+     */
+    private fun paintHeat() {
+        val series = state.current
+        val followers = series?.followers ?: 0L
+        val plays = series?.plays ?: 0L
+        val parts = mutableListOf<String>()
+        favoriteTotalView.text = if (followers > 0) "❤ ${heatText(followers)}" else ""
+        playTotalView.text = if (plays > 0) "★ ${heatText(plays)}" else ""
+        if (followers > 0) parts += favoriteTotalView.text.toString()
+        if (plays > 0) parts += playTotalView.text.toString()
+        favoriteTotalView.visibility = if (followers > 0) View.VISIBLE else View.GONE
+        playTotalView.visibility = if (plays > 0) View.VISIBLE else View.GONE
+        heatRow.visibility = if (parts.isEmpty()) View.GONE else View.VISIBLE
+    }
 
     /** 桌面版推荐页顶部分类栏：覆盖在画面上的胶囊标签，而非独立占一行的按钮。 */
     private fun tabButton(value: String, action: () -> Unit) =
@@ -495,8 +450,7 @@ internal class HomeFeedScreen(
                 topMargin = dp(18); rightMargin = dp(20)
             },
         )
-        // 右侧互动栏：仅展示真实可得的评论数与收藏状态，纯展示不占焦点。
-        buildSocialRail()
+        // 画面右侧不再挂互动栏（实机反馈要求画面干净），互动数据移到左下简介区。
         // 播放控制：时间 + 进度 + 倍速/清晰度/选集，覆盖在画面底部。
         speedButton = controlButton("倍速") { cycleSpeed() }
         qualityButton = controlButton("清晰度") { cycleQuality() }
@@ -531,8 +485,27 @@ internal class HomeFeedScreen(
         meta.maxLines = 1
         meta.ellipsize = TextUtils.TruncateAt.END
         meta.setTextColor(TvVisual.accent)
+        // 集数信息与热度同排：左「第 X 集 · 共 N 集」，右「❤ 收藏 ★ 播放」，
+        // 不额外占高度，保证简介仍有完整两行。
+        val metaRow =
+            LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                isFocusable = false
+                addView(meta, LinearLayout.LayoutParams(0, -2).apply { weight = 1f })
+                heatRow.addView(
+                    favoriteTotalView,
+                    LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(10) },
+                )
+                heatRow.addView(playTotalView, LinearLayout.LayoutParams(-2, -2))
+                favoriteTotalView.tag = "heat:favorite"
+                playTotalView.tag = "heat:play"
+                favoriteTotalView.isFocusable = false
+                playTotalView.isFocusable = false
+                addView(heatRow, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(8) })
+            }
         meta.setPadding(0, dp(3), 0, dp(3))
-        info.addView(meta)
+        info.addView(metaRow)
         intro.maxLines = 2
         intro.textSize = 13f
         intro.ellipsize = TextUtils.TruncateAt.END
@@ -814,7 +787,7 @@ internal class HomeFeedScreen(
     fun refreshAccountLabel() {
         if (!closed) {
             paintActions()
-            paintSocial()
+            paintHeat()
         }
     }
 
@@ -897,6 +870,7 @@ internal class HomeFeedScreen(
         intro.text =
             series?.description?.ifBlank { "当前剧集自动连续播放，左右切换其他作品。" } ?: "选择漫剧或真人剧，左右换一部，找到想追的故事。"
         tag.text = if (state.recommendation) "推荐 · 随心看" else "${state.category.label}推荐 · 随心看"
+        paintHeat()
         paintActions()
         if (controlsVisible) paintControls()
     }
@@ -1192,8 +1166,8 @@ internal class HomeFeedScreen(
         playbackReady = false
         clip = next
         state.episodeIndex = next.trialEpisodeIndex - 1
-        // clip 已就绪，此时才探测真实评论数（describe 阶段 clip 尚未赋值会取到空集）。
-        probeSocial(next.detail.series)
+        // 热度取推荐流下发的 Series 字段，这里只需按当前集刷新一次（详情响应不带统计）。
+        paintHeat()
         val series = next.detail.series
         val tags = series.tags.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
         meta.text = "第 ${next.trialEpisodeIndex} 集 · 共 ${next.episodeCount} 集$tags"
@@ -1512,8 +1486,6 @@ internal class HomeFeedScreen(
         relatedProbe?.let(main::removeCallbacks)
         relatedScope?.cancel()
         relatedJob?.cancel(true)
-        socialScope?.cancel()
-        socialJob?.cancel(true)
         clearCurrent()
         clearCache()
         active = false
@@ -1523,7 +1495,13 @@ internal class HomeFeedScreen(
         playback.release()
         backend.close()
         worker.shutdownNow()
-        socialWorker.shutdownNow()
         catalogWorker.shutdownNow()
+    }
+
+    private companion object {
+        /** 收藏（追剧人数）标记色：红心。 */
+        val HEAT_FAVORITE = 0xFFFF4D6D.toInt()
+        /** 播放量标记色：金色五角星，与红心区分开。 */
+        val HEAT_PLAY = 0xFFFFC53D.toInt()
     }
 }

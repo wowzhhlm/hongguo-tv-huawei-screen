@@ -529,6 +529,10 @@ class RecommendationFeed(
                                     .takeIf { it > 0 }
                                     ?.let { "共 $it 集" }
                                     .orEmpty(),
+                                followers =
+                                    row.optLong("followed_cnt", row.optLong("favorite_cnt", 0))
+                                        .coerceAtLeast(0),
+                                plays = row.optLong("series_play_cnt", 0).coerceAtLeast(0),
                             )
                     }
                     .distinctBy { it.id }

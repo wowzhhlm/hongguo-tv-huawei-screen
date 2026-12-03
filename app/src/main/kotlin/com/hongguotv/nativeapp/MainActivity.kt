@@ -404,8 +404,6 @@ class MainActivity : Activity() {
         }
     }
     private lateinit var root: FrameLayout
-    // 推荐页右侧互动栏的真实评论数来源（公开只读接口，无账号凭据）。
-    private val feedComments by lazy { PublicComments(okhttp3.OkHttpClient()) }
     private var generation = 0
     private var screen = "catalog"
     private var tab = 8 // 首页即随心看：沉浸式推荐流是默认首页
@@ -1180,18 +1178,6 @@ class MainActivity : Activity() {
                     openEpisodes = { series ->
                         focusEpisodesOnDetail = true
                         openDetail(series, resume = true, fromHome = true)
-                    },
-                    socialStats = { series, episodeId ->
-                        try {
-                            if (episodeId.isEmpty()) null
-                            else
-                                feedComments
-                                    .read(series.id, episodeId)
-                                    .optJSONObject("comments")
-                                    ?.optLong("total", 0)
-                        } catch (_: Exception) {
-                            null
-                        }
                     },
                 )
             homeFeed = feed

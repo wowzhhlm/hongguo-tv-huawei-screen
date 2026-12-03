@@ -1440,55 +1440,103 @@ class HomeFeedScreenTest {
     }
 
     @Test
-    fun socialRailShowsRealCommentCountFormatted() {
+    fun heatRowShowsRealFollowerAndPlayCounts() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         val activity = controller.get()
-        val state = DramaFeedState().apply { append(CatalogPage(listOf(Series("1", "第一部")), false), 1) }
+        val state = DramaFeedState().apply {
+            append(CatalogPage(listOf(Series("1", "第一部", followers = 38911, plays = 2336347)), false), 1)
+        }
         val player = Playback(activity, prefetchEnabled = false)
         val screen = HomeFeedScreen(activity, state, listOf(TextView(activity)), {}, { _, _ -> },
-            { "收藏" }, Backend(), player, socialStats = { _, _ -> 156000L })
+            { "收藏" }, Backend(), player)
         try {
             activity.setContentView(screen); screen.start(true, false); pump(screen)
             ShadowLooper.idleMainLooper(2, TimeUnit.SECONDS); pump(screen)
-            val comment = screen.findViewWithTag<TextView>("social:comments")
-            assertNotNull(comment)
-            assertEquals("15.6万", comment.text.toString())
-            val favorite = screen.findViewWithTag<TextView>("social:favorite")
-            assertEquals("收藏", favorite.text.toString())
+            val favorite = screen.findViewWithTag<TextView>("heat:favorite")
+            assertNotNull(favorite)
+            // 红心 = 追剧（收藏）人数，取推荐流 followed_cnt。
+            assertEquals("❤ 3.9万", favorite.text.toString())
+            assertEquals(View.VISIBLE, favorite.visibility)
+            val plays = screen.findViewWithTag<TextView>("heat:play")
+            assertNotNull(plays)
+            // 五角星 = 播放量，取推荐流 series_play_cnt。
+            assertEquals("★ 233.6万", plays.text.toString())
+            assertEquals(View.VISIBLE, plays.visibility)
         } finally { screen.close(); controller.pause().stop().destroy() }
     }
 
     @Test
-    fun socialProbeUsesDedicatedPoolSoItCannotStarvePlayback() {
-        // 回归：互动探测若与播放取流共用 2 线程 worker，慢网络会占满线程，
-        // 令播放请求排队超时并误报「空响应」。断言两者是独立的执行器。
+    fun heatRowHidesWhenSourceUnavailable() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         val activity = controller.get()
         val state = DramaFeedState().apply { append(CatalogPage(listOf(Series("1", "第一部")), false), 1) }
         val player = Playback(activity, prefetchEnabled = false)
         val screen = HomeFeedScreen(activity, state, listOf(TextView(activity)), {}, { _, _ -> },
             { "收藏" }, Backend(), player)
-        fun pool(name: String): Any =
-            HomeFeedScreen::class.java.getDeclaredField(name).apply { isAccessible = true }.get(screen)!!
         try {
-            assertNotSame("社交探测不得复用播放 worker", pool("worker"), pool("socialWorker"))
+            activity.setContentView(screen); screen.start(true, false); pump(screen)
+            ShadowLooper.idleMainLooper(2, TimeUnit.SECONDS); pump(screen)
+            val favorite = screen.findViewWithTag<TextView>("heat:favorite")
+            assertNotNull(favorite)
+            assertTrue("无真实数据时不得编造数字", favorite.text.toString().isEmpty())
+            assertEquals(View.GONE, favorite.visibility)
+            assertEquals(View.GONE, screen.findViewWithTag<TextView>("heat:play").visibility)
         } finally { screen.close(); controller.pause().stop().destroy() }
     }
 
     @Test
-    fun socialRailOmitsCountWhenSourceUnavailable() {
+    fun heatRowStaysInsideInfoPanelAndAboveIntro() {
+        // 热度行与集数同排：必须完全落在左下信息面板内，且不挤压/覆盖简介两行。
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         val activity = controller.get()
-        val state = DramaFeedState().apply { append(CatalogPage(listOf(Series("1", "第一部")), false), 1) }
+        val state = DramaFeedState().apply {
+            append(CatalogPage(listOf(Series("1", "第一部", followers = 1612312, plays = 10552087)), false), 1)
+        }
         val player = Playback(activity, prefetchEnabled = false)
         val screen = HomeFeedScreen(activity, state, listOf(TextView(activity)), {}, { _, _ -> },
-            { "收藏" }, Backend(), player, socialStats = { _, _ -> null })
+            { "收藏" }, Backend(), player)
         try {
             activity.setContentView(screen); screen.start(true, false); pump(screen)
             ShadowLooper.idleMainLooper(2, TimeUnit.SECONDS); pump(screen)
-            val comment = screen.findViewWithTag<TextView>("social:comments")
-            assertNotNull(comment)
-            assertTrue("无真实数据时不得编造数字", comment.text.toString().isEmpty())
+            activity.window.decorView.measure(
+                View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+            )
+            activity.window.decorView.layout(0, 0, 1920, 1080)
+            val info = get(screen, "info") as View
+            val intro = get(screen, "intro") as TextView
+            val favorite = screen.findViewWithTag<TextView>("heat:favorite")
+            fun origin(v: View) = IntArray(2).also { v.getLocationInWindow(it) }
+            val panel = origin(info)
+            val heart = origin(favorite)
+            val introAt = origin(intro)
+            assertTrue(
+                "热度行不得越出信息面板右边界",
+                heart[0] + favorite.width <= panel[0] + info.width,
+            )
+            assertTrue(
+                "简介必须仍排在热度行下方，不得被覆盖",
+                introAt[1] >= heart[1] + favorite.height,
+            )
+        } finally { screen.close(); controller.pause().stop().destroy() }
+    }
+
+    @Test
+    fun rightSocialRailIsRemovedFromStage() {
+        // 实机反馈：画面右侧「评 / 藏」竖栏必须去掉，保证画面干净。
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val state = DramaFeedState().apply {
+            append(CatalogPage(listOf(Series("1", "第一部", followers = 10, plays = 20)), false), 1)
+        }
+        val player = Playback(activity, prefetchEnabled = false)
+        val screen = HomeFeedScreen(activity, state, listOf(TextView(activity)), {}, { _, _ -> },
+            { "收藏" }, Backend(), player)
+        try {
+            activity.setContentView(screen); screen.start(true, false); pump(screen)
+            ShadowLooper.idleMainLooper(2, TimeUnit.SECONDS); pump(screen)
+            assertNull("右侧互动栏不得再挂在画面上", screen.findViewWithTag<TextView>("social:comments"))
+            assertNull(screen.findViewWithTag<TextView>("social:favorite"))
         } finally { screen.close(); controller.pause().stop().destroy() }
     }
 }

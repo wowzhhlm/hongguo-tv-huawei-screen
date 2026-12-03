@@ -61,6 +61,13 @@ data class Series(
     val description: String = "",
     val badge: String = "",
     val tags: String = "",
+    /**
+     * 追剧（收藏）人数。取自推荐流 `video_detail.followed_cnt`，服务端未提供时为 0。
+     * 0 与「确实没人收藏」在界面上不做区分，一律不展示——宁可不显示，也不编造热度。
+     */
+    val followers: Long = 0,
+    /** 播放量。取自推荐流 `video_detail.series_play_cnt`，未提供时为 0。 */
+    val plays: Long = 0,
 ) {
     fun toJson() =
         JSONObject()
@@ -70,6 +77,8 @@ data class Series(
             .put("description", description)
             .put("badge", badge)
             .put("tags", tags)
+            .put("followers", followers)
+            .put("plays", plays)
 
     companion object {
         fun fromJson(o: JSONObject) =
@@ -80,6 +89,8 @@ data class Series(
                 o.str("description"),
                 o.str("badge"),
                 o.str("tags"),
+                followers = o.optLong("followers", 0),
+                plays = o.optLong("plays", 0),
             )
     }
 }
@@ -443,6 +454,8 @@ constructor(
             (0 until minOf(tags.length(), 5)).joinToString(" · ") {
                 tags.optJSONObject(it)?.str("name") ?: tags.optString(it)
             },
+            followers = o.optLong("followed_cnt", o.optLong("favorite_cnt", 0)).coerceAtLeast(0),
+            plays = o.optLong("series_play_cnt", 0).coerceAtLeast(0),
         )
     }
 

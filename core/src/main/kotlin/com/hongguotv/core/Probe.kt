@@ -577,6 +577,10 @@ fun main(args: Array<String>) {
         }
         return
     }
+    if (args.contains("--feed-heat")) {
+        feedHeat(repository)
+        return
+    }
     if (args.contains("--recommendations")) {
         try {
             val cursor = RecommendationCursor()
@@ -2339,6 +2343,26 @@ private fun verifySeries(repo: ContentRepository, args: Array<String>) {
             val rows = outcome.getOrThrow().renditions
             println("verify-series ep${index + 1}; cost=${cost}ms; tiers=${rows.size}; " +
                 "quality=${rows.map { it.quality }}; codec=${rows.map { it.codec }}")
+        }
+    } finally {
+        repo.http.connectionPool.evictAll()
+        repo.http.dispatcher.executorService.shutdown()
+    }
+}
+
+/**
+ * 推荐流热度字段验收：确认 `video_detail.followed_cnt` / `series_play_cnt`
+ * 已被解析进 `Series`，且不是全 0（全 0 说明字段名或层级已变，界面会整行隐藏）。
+ */
+private fun feedHeat(repo: ContentRepository) {
+    try {
+        val feed = RecommendationFeed(repo.http, cursor = RecommendationCursor())
+        val page = feed.page(1)
+        val rows = page.items
+        println("feed-heat total=${rows.size}; withFollowers=${rows.count { it.followers > 0 }}; " +
+            "withPlays=${rows.count { it.plays > 0 }}")
+        rows.take(8).forEach {
+            println("feed-heat ${it.id.take(6)}… followers=${it.followers}; plays=${it.plays}; title=${it.title.take(14)}")
         }
     } finally {
         repo.http.connectionPool.evictAll()
