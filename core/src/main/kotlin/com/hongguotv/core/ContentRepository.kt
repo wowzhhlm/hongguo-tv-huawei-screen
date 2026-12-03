@@ -1132,7 +1132,56 @@ constructor(
                 if (speculative || !PlayRetryPlan.temporary(problem)) throw problem
             }
         }
+        // 旧链路（Android 画像 + 旧 license）全部失败后，用桌面版 v1.2.24 实抓协议做最后一次取址。
+        // 这次尝试沿用已注册身份的 device_id / iid，只替换协议上下文，不重新注册设备。
+        if (!speculative || lastFailure != null) {
+            try {
+                val token = playbackSession.existing()?.deviceToken.orEmpty()
+                return streamLadderDesktopV6(id, speculative = speculative, deviceToken = token)
+            } catch (v6: IOException) {
+                if (lastFailure == null) lastFailure = v6 else lastFailure!!.addSuppressed(v6)
+            }
+        }
         throw lastFailure ?: EmptyPlaybackResponseException("stage=backup-devices-exhausted")
+    }
+
+    /**
+     * 2026-12-03 桌面版 v1.2.24 实抓协议（V6）取址，用于既有链路全部失效时的最终降级。
+     *
+     * 旧链路（v3 / v5）用的是已换代 license 646637794 与 Android 画像；上游换代后
+     * 这些请求返回空包。V6 用 openHarmony/74732 画像 + license 279266862，签名头只有
+     * x-helios + x-medusa。设备 id / iid 仍来自本仓库匿名注册，不复用抓包身份。
+     */
+    internal fun streamLadderDesktopV6(
+        id: String,
+        maxQuality: Int = 1080,
+        speculative: Boolean = false,
+        deviceToken: String = "",
+    ): StreamLadder {
+        RequestScope.ensureActive()
+        val profile = PlaybackDeviceProfiles.desktopV6
+        val identity = playbackSession.existing()
+            ?: if (speculative) throw IOException("播放设备尚未就绪") else playbackSession.profile(http)
+        val values = identity.values.toMap() + profile.fields
+        val now = clock()
+        val anonymous = http.newBuilder().cookieJar(CookieJar.NO_COOKIES).build()
+        val errors = mutableListOf<IOException>()
+        for (ids in listOf(listOf(id))) {
+            val request = DesktopLinkV6.multiRequest(ids, values, values.getValue("device_id"), now,
+                cookie = identity.cookie, deviceToken = deviceToken)
+            val result = runCatching { DesktopLinkV6.fetch(anonymous, request) }
+                .mapCatching { DesktopLinkV6.parse(it, id) }
+                .mapCatching { ladder ->
+                    val picked = PlaybackModels.pick(ladder.map {
+                        StreamInfo(it.url, it.key, it.quality.toString(), it.backupUrl)
+                    }, maxQuality)
+                    StreamLadder(ladder.filter { it.url == picked.url })
+                }
+            if (result.isSuccess) return result.getOrThrow()
+            result.exceptionOrNull()?.let { errors += it as IOException }
+            RequestScope.ensureActive()
+        }
+        throw errors.lastOrNull() ?: EmptyPlaybackResponseException("stage=v6-no-source")
     }
 
     /** Retained legacy transport for compatibility regression coverage. */

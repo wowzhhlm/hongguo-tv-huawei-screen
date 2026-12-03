@@ -7,6 +7,13 @@ internal object VendorConstants {
     const val APP_UA =
         "com.phoenix.read/72232 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)"
 
+    /**
+     * 2026-12-03 桌面版 v1.2.24 实抓 UA。Cronet 版本串与 7.4.7.32 设备画像、
+     * license 279266862 属于同一套协议上下文，不能与 Android 画像混用。
+     */
+    const val DESKTOP_V6_UA =
+        "Cronet/TTNetVersion:4efc5883 2025-10-09 QuicVersion:d9628e3d 2024-10-11"
+
     /** 播放模型请求使用的厂商 UA；旧 `/novel/player` 与新 `video_tab` 接口一致。 */
     const val PLAYER_UA =
         "com.phoenix.read/71532 (Linux; U; Android 9; SM-N9860; Build/PQ3A.190705.10241111;tt-ok/3.12.13.20)"

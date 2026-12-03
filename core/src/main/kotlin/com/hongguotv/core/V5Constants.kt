@@ -5,6 +5,20 @@ package com.hongguotv.core
 internal object V5Constants {
     val magic = hex("2d4b4fca49750d433fb5ae2c226dcc56")
     const val license = "646637794"
+
+    /**
+     * 2026-12-03 桌面版 v1.2.24 实抓协议常量。
+     *
+     * 该值不是推测：从抓包 x-helios 密文按 SDK 的 34 轮 ARX 反向解密，314/314 个样本
+     * 的明文均为 `<ts>-279266862-8662`。上游换代后旧 license 646637794 签出的头无效，
+     * 这是仓库播放链路失效的直接原因。对应设备画像为 openHarmony / 7.4.7.32，
+     * 签名头集合精简为 x-helios + x-medusa（不再发送 x-khronos）。
+     */
+    const val licenseDesktop = "279266862"
+    const val sdkVersionDesktop = "v04.10.03-ml-android"
+    const val sdkEnvDesktop = "v04.10.03.04-bugfix"
+    const val versionDesktop = "7.4.7.32"
+
     val signKey = hex("b23c2a470a20d105dc3f8c4438f8272ed46d6c89ffdcdedd5108698d26e9489d")
     val sbox = hex(
         "53290fe9e51f316f90f74a7e034d367784ab49237cd0135cdc632c322fd3be0e2624a417ecd9151a7ff64f60730a87f9445ec6ada2f865d22b696c4188f24c0d" +

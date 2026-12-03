@@ -61,6 +61,36 @@ object PlaybackDeviceProfiles {
     @Volatile
     var store: PlaybackProfileStore? = null
 
+    /**
+     * 2026-12-03 桌面版 v1.2.24 实抓画像：openHarmony / LEM-AL50 / 7.4.7.32。
+     *
+     * 与 Android 备用画像不是同一套协议：query、UA、签名 license 必须整体取自这里，
+     * 所以只作为 V6 专用画像暴露，不参与 [all] 的轮换与择优。
+     */
+    internal val desktopV6: PlaybackProfile = PlaybackProfile(
+        tag = "openharmony-74732",
+        fields = mapOf(
+            "version_code" to "74732", "version_name" to "7.4.7.32",
+            "app_version" to "7.4.7", "manifest_version_code" to "74732",
+            "update_version_code" to "74732", "pv_player" to "74732",
+            "device_platform" to "openHarmony", "os" to "openHarmony",
+            "device_type" to "LEM-AL50", "device_model" to "LEM-AL50",
+            "device_brand" to "HUAWEI", "channel" to "huawei_store_8662",
+            "os_api" to "26", "os_version" to "7.0.0.111",
+            "rom_version" to "LEM-AL50 7.0.0.111(SP10C00E111R1P2)",
+            "resolution" to "1136 * 2690", "dpi" to "500",
+            "language" to "zh-Hans", "package" to "com.phoenix.read.next",
+            "display_name" to "com.phoenix.read.next",
+            "dragon_device_type" to "phone", "ssmix" to "a",
+            "app_name" to "novelread", "aid" to "8662",
+            "compliance_status" to "0", "need_personal_recommend" to "1",
+            "klink_egdi" to "AAJ896iQGNybGieFH_-PVPHZlEeRrtZXVJCln5fN11BkK1fOHfexHMHh",
+        ),
+        videoUa = VendorConstants.DESKTOP_V6_UA,
+        playerUa = VendorConstants.DESKTOP_V6_UA,
+        appUa = VendorConstants.DESKTOP_V6_UA,
+    )
+
     /** 画像顺序即首次尝试顺序：桌面端当天实测可播的画像优先。 */
     internal val all: List<PlaybackProfile> = listOf(
         // 桌面端 device.json（2026-11-23 15:24 仍有播放记录），全字段自洽。
