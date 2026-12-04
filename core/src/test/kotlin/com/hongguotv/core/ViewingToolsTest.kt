@@ -25,8 +25,8 @@ class ViewingToolsTest {
         assertEquals(VideoRotation.Canvas(0,0),VideoRotation.canvas(-1,-3,270))
         assertEquals(0,VideoRotation.normalize(45)); assertEquals(0,VideoRotation.normalize(-90))
     }
-    @Test fun `persistent progress is separate from transient controls and off by default`() {
-        assertFalse(BackupSettings().alwaysShowProgress)
+    @Test fun `persistent progress is separate from transient controls and on by default`() {
+        assertTrue(BackupSettings().alwaysShowProgress)
         assertTrue(PlaybackProgressDisplay.visible(true,true,false,false))
         assertFalse(PlaybackProgressDisplay.visible(false,true,false,false))
         assertFalse(PlaybackProgressDisplay.visible(true,false,false,false))
@@ -40,7 +40,7 @@ class ViewingToolsTest {
     }
     @Test fun `display settings load with backward compatible defaults and normalization`() {
         assertEquals(0,LibraryDisk.decode(emptyMap<String, Any>()).settings.rotation)
-        assertFalse(LibraryDisk.decode(emptyMap<String, Any>()).settings.alwaysShowProgress)
+        assertTrue(LibraryDisk.decode(emptyMap<String, Any>()).settings.alwaysShowProgress)
         val loaded=LibraryDisk.decode(mapOf("videoRotation" to 270,"alwaysShowProgress" to true))
         assertEquals(270,loaded.settings.rotation); assertTrue(loaded.settings.alwaysShowProgress)
         assertEquals(0,LibraryDisk.decode(mapOf("videoRotation" to 45)).settings.rotation)

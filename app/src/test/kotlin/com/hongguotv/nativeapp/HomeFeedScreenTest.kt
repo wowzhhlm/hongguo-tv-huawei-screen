@@ -330,7 +330,7 @@ class HomeFeedScreenTest {
             assertFalse(player.playing)
             stage.performClick()
             assertTrue(player.playing)
-            assertEquals(3, (get(screen, "actions") as ViewGroup).childCount)
+            assertEquals(4, (get(screen, "actions") as ViewGroup).childCount)
             texts(screen).first { it.text == "播放全集" }.performClick()
             assertEquals("2", opened)
         } finally {

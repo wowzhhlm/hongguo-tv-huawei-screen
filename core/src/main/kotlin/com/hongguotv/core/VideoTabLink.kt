@@ -31,9 +31,9 @@ import org.json.JSONObject
  * - 登录态不是必要条件，但带 Cookie 时服务端会额外下发 `authorization`，不影响取址。
  */
 internal object VideoTabLink {
-    private const val HOST = "api5-normal-sinfonlineb.fqnovel.com"
+    internal const val HOST = "api5-normal-sinfonlineb.fqnovel.com"
     private const val PATH = "/reading/bookapi/video_tab/multi_video_model/v1/"
-    private const val BASE = "https://$HOST$PATH"
+    private fun base(host: String) = "https://$host$PATH"
 
     /** 业务参数：与官方客户端的视频页请求逐字段一致。 */
     private fun query(values: Map<String, String>, videoId: String): LinkedHashMap<String, String> =
@@ -60,10 +60,11 @@ internal object VideoTabLink {
         now: Long,
         userAgent: String,
         cookie: String = "",
+        host: String = HOST,
     ): Request {
         val parameters = query(values, videoId)
         val signed = Signer(clock = { now }, device = parameters, mobileV5 = true)
-            .signPlayback(BASE, parameters, null, now = now)
+            .signPlayback(base(host), parameters, null, now = now)
         val builder = Request.Builder().url(signed.url)
         // 签名头由 Signer 给出（khronos / helios / medusa）；UA 换成调用方画像的那一条。
         signed.headers.forEach { (key, value) -> if (key != "User-Agent") builder.header(key, value) }

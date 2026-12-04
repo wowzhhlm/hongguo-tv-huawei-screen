@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.hongguotv.core
 
-/** Only boards verified on the public first-party website. */
+/** 官方站点在架榜单；route 与 rankKey 均取自榜单页 SSR 数据，缺一不可。 */
 enum class RankBoard(val label: String, val route: String, val key: String) {
-    ALL("综合", "hot-drama", "hongguo"),
+    ALL("热播榜", "hot-drama", "hongguo"),
+    PRESTIGE("臻果榜", "prestige-drama", "hongguo-prestige"),
+    FOLLOWED("收藏榜", "followed-drama", "hongguo-followed"),
+    NEW("新剧榜", "new-drama", "hongguo-new"),
     REAL("真人剧", "hot-real-drama", "real"),
     COMIC("漫剧", "hot-comic-drama", "comic"),
     AI("AI 剧", "hot-ai-drama", "ai");
-
     val loader
         get() = "rank_$route/page"
 }

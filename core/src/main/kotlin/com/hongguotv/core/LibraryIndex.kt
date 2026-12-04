@@ -189,7 +189,7 @@ object LibraryDisk {
                 ContentType.fromStored(values["contentType"] as? String),
                 VideoFrameMode.fromStored(values["frameMode"] as? String),
                 VideoRotation.normalize((values["videoRotation"] as? Number)?.toInt() ?: 0),
-                values["alwaysShowProgress"] as? Boolean ?: false,
+                values["alwaysShowProgress"] as? Boolean ?: true,
             )
         return LibraryIndex(
             BackupData(

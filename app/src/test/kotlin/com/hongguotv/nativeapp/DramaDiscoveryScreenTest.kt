@@ -240,7 +240,17 @@ class DramaDiscoveryScreenTest {
                 .invoke(activity)
             layout(activity)
             assertEquals("102", restored.capture()?.id)
-            assertTrue(texts(root).single { it.isClickable && it.text.toString() == "找剧" }.hasFocus())
+            val focusedAfterBack = views(root).firstOrNull { it.hasFocus() }
+            val focusPath =
+                generateSequence(focusedAfterBack) { it.parent as? View }
+                    .take(8)
+                    .joinToString(" < ") {
+                        it.javaClass.simpleName + ((it as? TextView)?.text?.let { t -> "(\"$t\")" } ?: "")
+                    }
+            assertTrue(
+                "expected 找剧 rail focus after back, focused=$focusPath, screen=${get(activity, "screen")}, tab=${get(activity, "tab")}",
+                texts(root).single { it.isClickable && it.text.toString() == "找剧" }.hasFocus(),
+            )
             assertEquals(savedSelection, state.selection)
             texts(root).single { it.text.toString() == "真人剧" }.performClick()
             pump(activity)

@@ -19,11 +19,11 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [21, 26, 33], qualifiers = "mdpi")
 class BrandResourcesTest {
-    @Test fun manifestIconKeepsTransparentRgbaTvBodyWithoutColoredBackground() {
+    @Test fun manifestIconStaysOpaqueRgbaBitmapWithoutAdaptiveBackdrop() {
         val app = RuntimeEnvironment.getApplication()
         val info = app.packageManager.getApplicationInfo(app.packageName, 0)
         val icon = app.resources.getDrawable(info.icon, app.theme)
-        assertTrue("Expected transparent RGBA BitmapDrawable without opaque AdaptiveIconDrawable backdrop", icon is BitmapDrawable)
+        assertTrue("Expected plain RGBA BitmapDrawable instead of AdaptiveIconDrawable backdrop", icon is BitmapDrawable)
         assertEquals(80, icon.intrinsicWidth)
         assertEquals(80, icon.intrinsicHeight)
         val banner = app.resources.getDrawable(info.banner, app.theme)
@@ -36,30 +36,13 @@ class BrandResourcesTest {
             icon.draw(Canvas(bitmap))
             bitmap.recycle()
         }
-        for (resId in listOf(info.icon, R.drawable.app_icon)) {
+        // 现行桌面图标是满幅霓虹底版式：整幅不透明，避免大屏桌面透出壁纸花纹。
+        for (resId in listOf(info.icon, R.mipmap.tv_banner)) {
             val (w, h, rgba) = decodeRgbaPng(app.resources.openRawResource(resId).use { it.readBytes() })
             fun alphaAt(x: Int, y: Int): Int = rgba[(y * w + x) * 4 + 3].toInt() and 0xFF
-            assertEquals(0, alphaAt(0, 0))
-            assertEquals(0, alphaAt(w - 1, 0))
-            assertEquals(0, alphaAt(0, h - 1))
-            assertEquals(0, alphaAt(w - 1, h - 1))
-            assertEquals(0, alphaAt(w / 2, 0))
-            assertEquals(0, alphaAt(w / 2, h - 1))
-            assertTrue("Expected opaque TV body at center, got ${alphaAt(w / 2, h / 2)}", alphaAt(w / 2, h / 2) >= 240)
-            val cx = w / 2.0
-            val cy = h / 2.0
-            val maxRadius = w / 2.0
             for (y in 0 until h) {
                 for (x in 0 until w) {
-                    if (alphaAt(x, y) > 0) {
-                        val cornerDist = maxOf(
-                            hypot(x - cx, y - cy),
-                            hypot(x + 1 - cx, y - cy),
-                            hypot(x - cx, y + 1 - cy),
-                            hypot(x + 1 - cx, y + 1 - cy),
-                        )
-                        assertTrue("Visible TV pixel ($x,$y) exceeds circular mask radius $maxRadius", cornerDist <= maxRadius)
-                    }
+                    assertEquals("Every brand pixel must be fully opaque ($x,$y)", 255, alphaAt(x, y))
                 }
             }
         }

@@ -192,11 +192,20 @@ class PlaybackQueueTest {
             assertEquals(1, controls.childCount)
             assertEquals(6, (controls.getChildAt(0) as LinearLayout).childCount)
             assertEquals(before, fake.player.playWhenReady)
+            // 默认 clockMode = 2（始终显示）：收起面板后时钟仍然保留。
+            assertEquals(2, library.clockMode)
+            invoke(activity, "hidePlaybackOverlay")
+            assertEquals(android.view.View.VISIBLE, clock.visibility)
+            // clockMode = 1（仅面板内）：面板收起即隐藏，面板展开再出现。
+            library.clockMode = 1
+            invoke(activity, "updateClock")
+            assertEquals(android.view.View.GONE, clock.visibility)
+            invoke(activity, "showHud")
+            assertEquals(android.view.View.VISIBLE, clock.visibility)
             invoke(activity, "hidePlaybackOverlay")
             assertEquals(android.view.View.GONE, clock.visibility)
-            library.clockMode = 2
-            invoke(activity, "updateClock")
-            assertEquals(android.view.View.VISIBLE, clock.visibility)
+            // clockMode = 0（关闭）：任何状态下都不出现。
+            invoke(activity, "showHud")
             library.clockMode = 0
             invoke(activity, "updateClock")
             assertEquals(android.view.View.GONE, clock.visibility)

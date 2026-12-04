@@ -245,8 +245,8 @@ class RankingScreenTest {
 
             // 加载尚未返回时切榜：两个榜单各自在途、互不取消，切换即时生效。
             controlButtons(screen)[1].performClick()
-            assertEquals(RankBoard.REAL, state.board)
-            assertEquals(listOf(RankBoard.ALL, RankBoard.REAL), requested)
+            assertEquals(RankBoard.PRESTIGE, state.board)
+            assertEquals(listOf(RankBoard.ALL, RankBoard.PRESTIGE), requested)
 
             // 第一个榜的失败回调在后台返回：只写入状态，不覆盖当前榜的界面。
             val loadingText = statusLine(screen).text.toString()
@@ -270,8 +270,8 @@ class RankingScreenTest {
                 RankSnapshot(RankBoard.ALL, listOf(Series("1", "综合")), ComicRanking(emptyMap(), 1, "")),
             )
             state.endRefresh(
-                RankBoard.REAL,
-                RankSnapshot(RankBoard.REAL, listOf(Series("2", "真人")), ComicRanking(emptyMap(), 1, "")),
+                RankBoard.PRESTIGE,
+                RankSnapshot(RankBoard.PRESTIGE, listOf(Series("2", "臻果")), ComicRanking(emptyMap(), 1, "")),
             )
             val nav =
                 (0..7).map {
@@ -295,7 +295,7 @@ class RankingScreenTest {
             layout(screen)
             controlButtons(screen)[1].performClick()
             layout(screen)
-            assertEquals(RankBoard.REAL, state.board)
+            assertEquals(RankBoard.PRESTIGE, state.board)
             assertNotNull(screen.findViewWithTag<View>("2"))
         } finally {
             tools.destroy()
@@ -331,7 +331,7 @@ class RankingScreenTest {
             activity.setContentView(FrameLayout(activity).apply { addView(screen) })
             screen.start(true, true)
             controlButtons(screen)[1].performClick() // 两个榜并行在途
-            assertEquals(setOf(RankBoard.ALL, RankBoard.REAL), pending.keys)
+            assertEquals(setOf(RankBoard.ALL, RankBoard.PRESTIGE), pending.keys)
 
             // 离开当前榜后，后台读取照常完成并写入缓存。
             pending.getValue(RankBoard.ALL)(
@@ -343,7 +343,7 @@ class RankingScreenTest {
             // 切回已完成的榜：TTL 内零新请求，直接展示。
             controlButtons(screen)[0].performClick()
             layout(screen)
-            assertEquals(setOf(RankBoard.ALL, RankBoard.REAL), pending.keys)
+            assertEquals(setOf(RankBoard.ALL, RankBoard.PRESTIGE), pending.keys)
             assertNotNull(screen.findViewWithTag<View>("1"))
         } finally {
             tools.destroy()
@@ -537,7 +537,17 @@ class RankingScreenTest {
             activity.onBackPressed()
             layoutFullHd()
             layoutFullHd()
-            assertEquals(0, screen.scrollY)
+            val gridTop = browser.grid.top
+            val headerOffset =
+                RankingScreen::class.java.getDeclaredField("headerOffset").apply { isAccessible = true }
+                    .get(screen)
+            assertEquals(
+                "back-to-top must reset scrollY, headerOffset=$headerOffset, gridTop=$gridTop, " +
+                    "selected=${browser.grid.selectedItemPosition}, gridFocused=${browser.grid.hasFocus()}, " +
+                    "cards=${browser.grid.childCount}",
+                0,
+                screen.scrollY,
+            )
         } finally {
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
             controller.destroy()

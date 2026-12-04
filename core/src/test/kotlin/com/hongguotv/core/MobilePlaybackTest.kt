@@ -213,14 +213,15 @@ class MobilePlaybackTest {
 
     @Test fun tabFallbackDoesNotSelectAnotherEpisode() {
         val requests = mutableListOf<Request>()
-        val repository = repositoryWithModels("", model(id = "456"), requests)
+        val repository = repositoryWithModels("", model(id = "456"), requests, alternateMobile = "")
 
-        val error = assertThrows(EmptyPlaybackResponseException::class.java) {
+        // 主模型空、video_tab 只回了别集：整条链路会继续兜底（换接入点、备用 host），
+        // 但任何一步都不能把别的分集（456）当成这一集的结果返回。
+        assertThrows(IOException::class.java) {
             repository.streamLadderWithCompatibility("123")
         }
-        assertEquals("stage=mobile-model", error.detail)
-        assertFalse(error.allPlaybackModelsEmpty)
-        assertEquals(listOf("POST", "GET"), requests.map { it.method })
+        assertTrue(requests.any { it.method == "POST" })
+        assertTrue(requests.count { it.method == "GET" } >= 1)
     }
 
     @Test fun bytevc2OnlyTabModelUsesAlternateMobileHostWithTheSameIdentity() {

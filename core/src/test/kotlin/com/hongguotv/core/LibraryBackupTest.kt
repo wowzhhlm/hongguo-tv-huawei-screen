@@ -26,7 +26,7 @@ class LibraryBackupTest {
         legacy.getJSONObject("settings").remove("rotation")
         legacy.getJSONObject("settings").remove("alwaysShowProgress")
         val decoded=LibraryBackup.decode(legacy.toString())
-        assertEquals(0,decoded.settings.rotation); assertFalse(decoded.settings.alwaysShowProgress)
+        assertEquals(0,decoded.settings.rotation); assertTrue(decoded.settings.alwaysShowProgress)
         legacy.getJSONObject("settings").put("rotation",45)
         assertTrue(runCatching { LibraryBackup.decode(legacy.toString()) }.isFailure)
         legacy.getJSONObject("settings").put("rotation",90).put("alwaysShowProgress","true")

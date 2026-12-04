@@ -87,11 +87,13 @@ internal class RankingScreen(
                         isSelected = state.board == board
                         nextFocusUpId = id
                     }
+            // 榜单数增加后按钮宽度按数量收缩，保证一行放得下且不挤压「筛选题材/刷新」。
+            val buttonWidth = if (RankBoard.entries.size > 6) 84 else 92
             bar.addView(
                 control,
                 params().apply {
-                    width = dp(92)
-                    rightMargin = dp(8)
+                    width = dp(buttonWidth)
+                    rightMargin = dp(if (RankBoard.entries.size > 6) 6 else 8)
                 },
             )
             controls += control
@@ -183,7 +185,7 @@ internal class RankingScreen(
             controls[i].background = TvStyle.card(activity, controls[i].hasFocus(), state.board == b)
         }
         refreshButton.text = if (state.isRefreshing(state.board)) "读取中…" else "刷新"
-        heading.text = "${state.board.label}热播榜"
+        heading.text = if (state.board.label.endsWith("榜")) state.board.label else "${state.board.label}榜"
     }
 
     fun start(force: Boolean, focusNav: Boolean) {
@@ -196,6 +198,17 @@ internal class RankingScreen(
         } else {
             resetHeaderOffset()
         }
+    }
+
+    /**
+     * 榜单页已滚出首屏时由返回键先回到顶部，返回 true 表示这次返回已被消费。
+     *
+     * 大屏遥控器上榜单动辄几十行，直接退出会让用户重新进入后再翻一遍。
+     */
+    fun backToTopIfScrolled(): Boolean {
+        if (scrollY == 0 && headerOffset == 0) return false
+        backToTop()
+        return true
     }
 
     fun backToTop() {

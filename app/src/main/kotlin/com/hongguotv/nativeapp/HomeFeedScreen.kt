@@ -45,6 +45,8 @@ internal class HomeFeedScreen(
 ) : LinearLayout(activity), Closeable {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newFixedThreadPool(2)
+    /** 简介全文弹窗复用同一个工具箱实例，随本 View 一起关闭。 */
+    private val tools = TvTools(activity)
     private var generation = 0
     private var scope: RequestScope? = null
     private var job: java.util.concurrent.Future<*>? = null
@@ -159,6 +161,7 @@ internal class HomeFeedScreen(
     private val actions = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
     private val buttons = mutableListOf<TextView>()
     private val watchButton: TextView
+    private val synopsisButton: TextView
     private lateinit var favoriteButton: TextView
     private val recommendButton: TextView
     private val comicButton: TextView
@@ -520,6 +523,9 @@ internal class HomeFeedScreen(
         status.background = TvStyle.shape(activity, Color.argb(215, 11, 15, 21))
         info.addView(status)
         info.isFocusable = false
+        // 简介被截断成两行，点这块区域看全文（遥控器走操作栏「剧情简介」）。
+        info.isClickable = true
+        info.setOnClickListener { showSynopsis() }
         info.setPadding(dp(14), dp(12), dp(14), dp(12))
         info.background = TvStyle.shape(activity, Color.argb(150, 8, 11, 16), radius = 12)
         stage.addView(
@@ -534,6 +540,8 @@ internal class HomeFeedScreen(
         addView(carousel, lp(-1, 0).apply { weight = 1f })
         watchButton =
             button("播放全集") { openCurrent() }
+        // 简介文本只有两行，完整介绍需要单独的可达入口：遥控器走这个按钮，触摸可直接点简介区。
+        synopsisButton = button("剧情简介") { showSynopsis() }
         favoriteButton =
             button("账户收藏") {
                 state.current?.let {
@@ -553,7 +561,7 @@ internal class HomeFeedScreen(
                 related(it, relatedButton)
             }
         }
-        buttons += listOf(watchButton, favoriteButton, relatedButton)
+        buttons += listOf(watchButton, synopsisButton, favoriteButton, relatedButton)
         buttons.forEachIndexed { index, b ->
             actions.addView(
                 b,
@@ -873,6 +881,34 @@ internal class HomeFeedScreen(
         paintHeat()
         paintActions()
         if (controlsVisible) paintControls()
+    }
+
+    /**
+     * 完整剧情简介。简介区固定两行并省略，长文案必须另开一页才能读完。
+     * 打开前暂停并落盘进度，避免弹窗期间继续播放导致观看记录跳段。
+     */
+    private fun showSynopsis() {
+        val series = state.current ?: return
+        state.userPaused = true
+        playback.pause()
+        remember(force = true)
+        paintActions()
+        val facts = listOf(series.badge, series.tags).filter(String::isNotBlank).joinToString(" · ")
+        val heat =
+            listOfNotNull(
+                    if (series.followers > 0) "❤ 追剧 ${heatText(series.followers)}" else null,
+                    if (series.plays > 0) "★ 播放 ${heatText(series.plays)}" else null,
+                )
+                .joinToString("    ")
+        val body =
+            buildString {
+                append(series.title)
+                if (facts.isNotBlank()) append("\n").append(facts)
+                if (heat.isNotBlank()) append("\n").append(heat)
+                append("\n\n")
+                append(series.description.ifBlank { "暂无简介。" })
+            }
+        tools.info("剧情简介", body, info)
     }
 
     private fun remember(completed: Boolean = false, force: Boolean = false) {
@@ -1481,6 +1517,7 @@ internal class HomeFeedScreen(
     override fun close() {
         if (closed) return
         closed = true
+        tools.close()
         cancelCatalog()
         main.removeCallbacks(prefetchPoll)
         relatedProbe?.let(main::removeCallbacks)

@@ -209,6 +209,16 @@ class FeedStartupCacheTest {
                             .body("""{"code":100103,"message":"PARAM_INVALID","data":null}""".toResponseBody())
                             .build()
                     paths += req.url.encodedPath
+                    // App 分集详情（V6）优先于网页 SSR；本用例让它回空对象，验证网页回落。
+                    if (req.url.encodedPath.startsWith("/novel/player/multi_video_detail/")) {
+                        return@addInterceptor Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("test")
+                            .body("""{"data":{}}""".toResponseBody())
+                            .build()
+                    }
                     val builder =
                         Response.Builder().request(req).protocol(Protocol.HTTP_1_1).message("test")
                     if (req.header("Range") != null) {
@@ -254,9 +264,11 @@ class FeedStartupCacheTest {
                 }
             }
             assertEquals(1, paths.count { it == "/detail" })
+            // App 分集详情先探一次，回空后回落网页 SSR；分集仍来自网页 vid_list。
+            assertEquals(1, paths.count { it.startsWith("/novel/player/multi_video_detail/") })
             assertEquals(2, paths.count { it == "/novel/player/multi_video_model/player/v1" })
             assertEquals(listOf("bytes=0-262143", "bytes=0-262143"), ranges)
-            assertEquals(5, paths.size)
+            assertEquals("requests=$paths", 6, paths.size)
         } finally {
             controller.pause().stop().destroy()
         }

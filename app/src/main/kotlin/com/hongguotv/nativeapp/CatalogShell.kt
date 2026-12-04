@@ -41,7 +41,7 @@ internal class CatalogShell(context: Context, private val phone: (View) -> Unit 
         rail.setPadding(dp(12), dp(if (compact) 12 else 20), dp(12), dp(if (compact) 12 else 16))
         rail.setBackgroundColor(TvStyle.background)
         rail.addView(TextView(context).apply {
-            text = "红果短剧TV版"
+            text = "短剧播放器"
             textSize = if (compact) 12f else 14f
             setTextColor(TvStyle.text)
             typeface = android.graphics.Typeface.DEFAULT_BOLD

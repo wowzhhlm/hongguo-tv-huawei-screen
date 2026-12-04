@@ -1070,8 +1070,10 @@ constructor(
                 } catch (tabEmpty: EmptyPlaybackResponseException) {
                     profile.recordEmptyPrimaryModel(clock())
                 } catch (tabRejected: PlaybackSourceException) {
+                    // 本集在 video_tab 侧没有可解码档位（典型：只剩 bytevc2，或本集未下发）：
+                    // 这是「这部剧这一集取不到」，不是整条链路不可用。落到下面的完整链路
+                    // （video_model / default / 换主机）再试，避免视频源单一化后整部剧打不开。
                     RequestScope.ensureActive()
-                    throw tabRejected
                 } catch (tabProblem: IOException) {
                     RequestScope.ensureActive()
                 }
@@ -1126,15 +1128,16 @@ constructor(
                     emptyList()
                 } catch (tabShape: EmptyPlaybackResponseException) {
                     // 回包里没有本集的模型（拿回来的是别的分集 / 结构缺字段）属于
-                    // 「这一集取不到」，不是整条链路空响应：保持原始空响应语义与 detail，
-                    // 否则调用方会把可换设备重试的情形当成全链路失败。
+                    // 「这一集取不到」：换接入点与 video_model 仍有机会，不在这里
+                    // 直接把整条链路判死，交给后面的兜底步骤继续试。
                     if (tabShape.detail?.startsWith("stage=video-tab-") == true) {
                         empty.addSuppressed(PlaybackDiagnosticException("video-tab-no-model ${trace.summary()}"))
-                        throw empty
-                    }
-                    throw EmptyPlaybackResponseException(empty.detail, allPlaybackModelsEmpty = true).apply {
-                        addSuppressed(empty)
-                        addSuppressed(PlaybackDiagnosticException("video-tab-empty ${trace.summary()}"))
+                        emptyList<Rendition>()
+                    } else {
+                        throw EmptyPlaybackResponseException(empty.detail, allPlaybackModelsEmpty = true).apply {
+                            addSuppressed(empty)
+                            addSuppressed(PlaybackDiagnosticException("video-tab-empty ${trace.summary()}"))
+                        }
                     }
                 } catch (fallback: IOException) {
                     val failure = if (fallback is ContentHttpException)
@@ -1153,8 +1156,32 @@ constructor(
                 }
                 empty.addSuppressed(PlaybackDiagnosticException("video-tab-no-model ${trace.summary()}"))
 
-                // The tab model can contain only bytevc2. The mobile model on the same host can supply HEVC.
                 val alternateHost = PlayRetryPlan.host(0)
+                // 同一集在不同接入点可能下发不同档位：主接入点只剩 bytevc2 时，换一台再取一次。
+                if (alternateHost != VideoTabLink.HOST) {
+                    val retryRows = runCatching {
+                        val request = VideoTabLink.request(
+                            id, profile.values, clock(), profile.videoUa, profile.cookie, alternateHost,
+                        )
+                        VideoTabLink.parse(
+                            fetchPlaybackModel(
+                                request.newBuilder(), transport, trace, PlaybackRequestTrace.Stage.GET,
+                            ),
+                            id,
+                        )
+                    }.getOrNull().orEmpty()
+                    if (retryRows.isNotEmpty()) {
+                        profile.recordTabPlayable()
+                        return@withDeadline StreamLadder(retryRows)
+                    }
+                    empty.addSuppressed(
+                        PlaybackDiagnosticException(
+                            "video-tab-alternate-empty ${trace.summary()} host=${PlayRetryPlan.tag(alternateHost)}"
+                        )
+                    )
+                }
+
+                // The tab model can contain only bytevc2. The mobile model on the same host can supply HEVC.
                 try {
                     MobilePlayback.ladder(
                         id, profile.values, http, MobilePlayback.signer, clock(), host = alternateHost,
@@ -1217,7 +1244,15 @@ constructor(
                 lastFailure = problem
                 // 只有临时故障（超时/连接/5xx）值得换设备重试；业务拒绝（码错误、4xx、
                 // 格式异常、无可用源）换设备也无用，立即上抛，避免无谓注册与等待。
-                if (speculative || !PlayRetryPlan.temporary(problem)) throw problem
+                if (speculative) throw problem
+                if (!PlayRetryPlan.temporary(problem)) {
+                    // 「无可用片源」是唯一值得换协议再试的确定性结果：最后的 V6 链路走桌面端
+                    // 画像与另一套接口，对同一集可能下发不同档位；其余拒绝换协议同样无用。
+                    if (problem is PlaybackSourceException &&
+                        problem.reason == PlaybackSourceException.Reason.NO_PLAYABLE_SOURCE
+                    ) break
+                    throw problem
+                }
             }
         }
         // 旧链路（Android 画像 + 旧 license）全部失败后，用桌面版 v1.2.24 实抓协议做最后一次取址。

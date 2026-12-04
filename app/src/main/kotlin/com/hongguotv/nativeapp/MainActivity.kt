@@ -2473,12 +2473,12 @@ class MainActivity : Activity() {
                 }
                 4 -> {
                     lateinit var about: TextView
-                    about = setting("关于hongguoTV") {
-                        tvTools.info("关于hongguoTV", "智慧屏短剧 · 华为智慧屏定制大屏版\n基于 N3urda/hongguoTV 内核\n适配：HarmonyOS 4.3 智慧屏\n版本：${BuildConfig.VERSION_NAME}\n上游项目：https://github.com/N3urda/hongguoTV\n\n本应用为个人定制的非官方客户端，与红果官方无隶属关系。", about)
+                    about = setting("关于短剧播放器") {
+                        tvTools.info("关于短剧播放器", "短剧播放器 · 华为智慧屏大屏版\n适配：HarmonyOS 4.3 智慧屏\n版本：${BuildConfig.VERSION_NAME}\n项目地址：https://github.com/wowzhhlm/hongguo-tv-huawei-screen\n\n本应用为个人开发的非官方客户端，与红果官方无隶属关系。", about)
                     }
                     lateinit var license: TextView
                     license = setting("开源许可") {
-                        tvTools.info("开源许可", "本原生版以 GPL-3.0 发布。\n内容协议与加密处理移植自 drpys（22261ad）。\nAndroidX Media3 / OkHttp：Apache-2.0\nKotlin：Apache-2.0\nBouncy Castle：MIT\n完整源码和许可证见 GitHub：N3urda/hongguoTV。", license)
+                        tvTools.info("开源许可", "本应用以 GPL-3.0 发布。\nAndroidX Media3 / OkHttp：Apache-2.0\nKotlin：Apache-2.0\nBouncy Castle：MIT\n完整源码与许可证：https://github.com/wowzhhlm/hongguo-tv-huawei-screen", license)
                     }
                 }
             }
@@ -4986,7 +4986,7 @@ class MainActivity : Activity() {
         }
         // Navigation is the outermost level on every page, including the scan action.
         if (screen == "catalog" && catalogShell?.hasNavigationFocus == true) {
-            tvTools.confirm("退出hongguoTV", "确定退出？", currentFocus) { finish() }
+            tvTools.confirm("退出短剧播放器", "确定退出？", currentFocus) { finish() }
             return
         }
         if (screen == "catalog" && tab == 6) {
@@ -5003,10 +5003,14 @@ class MainActivity : Activity() {
                 )
             ) {
                 RecommendationBackResult.CONFIRM_EXIT ->
-                    tvTools.confirm("退出hongguoTV", "确定退出？", currentFocus) { finish() }
+                    tvTools.confirm("退出短剧播放器", "确定退出？", currentFocus) { finish() }
                 RecommendationBackResult.RETURN_TO_STAGE -> homeFeed?.back()
                 RecommendationBackResult.DELEGATE -> nav[8].requestFocus()
             }
+            return
+        }
+        if (screen == "catalog" && tab == 2 && rankingScreen?.backToTopIfScrolled() == true) {
+            // 榜单滚出首屏时返回先回顶，避免用户为了看第一名重新进出一次榜单。
             return
         }
         if (screen == "catalog" && tab == 7 && tvSearchPanel != null && !nav[7].hasFocus()) {
@@ -5022,7 +5026,9 @@ class MainActivity : Activity() {
                 else returnToDetail()
             "detail" -> {
                 val previous = detailTrail.pollLast()
-                if (previous == null) showCatalog()
+                // 退回列表页时把焦点交回左侧导航：详情页被回收后原焦点视图已不存在，
+                // 不显式交回会让焦点落在空容器上，遥控器下一次方向键没有落点。
+                if (previous == null) showCatalog(focusNav = true)
                 else {
                     detail = previous.detail
                     detailCloudProgress = previous.cloudProgress
@@ -5041,7 +5047,7 @@ class MainActivity : Activity() {
                     leaveCollection()
                     showCatalog()
                 }
-                else -> tvTools.confirm("退出hongguoTV", "确定退出？", currentFocus) { finish() }
+                else -> tvTools.confirm("退出短剧播放器", "确定退出？", currentFocus) { finish() }
             }
         }
     }
