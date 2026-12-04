@@ -1121,17 +1121,28 @@ constructor(
                     val text = fetchPlaybackModel(
                         request.newBuilder(), transport, trace, PlaybackRequestTrace.Stage.GET,
                     )
-                    VideoTabLink.parse(text, id)
+                    VideoTabLink.parse(text, id) { model ->
+                        FplayLink.ladder(model, transport, profile.videoUa, profile.cookie)
+                    }
                 } catch (noSource: PlaybackSourceException) {
                     // 只有 bytevc2 档时不算失败：下面会用同一身份试另一台主机拿 HEVC。
                     if (noSource.reason != PlaybackSourceException.Reason.NO_PLAYABLE_SOURCE) throw noSource
+                    // 走到这里说明 fallback_api（fplay，codec_type=1）也没换出可解码档：
+                    // 后续两步（换接入点、POST model）对这种上游只发 VVC 的集必然无功而返。
+                    empty.addSuppressed(
+                        PlaybackDiagnosticException("video-tab-bytevc2-only ${trace.summary()}")
+                    )
                     emptyList()
                 } catch (tabShape: EmptyPlaybackResponseException) {
                     // 回包里没有本集的模型（拿回来的是别的分集 / 结构缺字段）属于
                     // 「这一集取不到」：换接入点与 video_model 仍有机会，不在这里
                     // 直接把整条链路判死，交给后面的兜底步骤继续试。
                     if (tabShape.detail?.startsWith("stage=video-tab-") == true) {
-                        empty.addSuppressed(PlaybackDiagnosticException("video-tab-no-model ${trace.summary()}"))
+                        // 带上上游给的具体 stage：no-episode / other-episode 是「本集条目缺失」，
+                        // empty / no-data 是「整包空」，两者的处置不同，远端只看一行诊断要能分开。
+                        empty.addSuppressed(
+                            PlaybackDiagnosticException("video-tab-no-model ${tabShape.detail} ${trace.summary()}")
+                        )
                         emptyList<Rendition>()
                     } else {
                         throw EmptyPlaybackResponseException(empty.detail, allPlaybackModelsEmpty = true).apply {
@@ -1154,9 +1165,15 @@ constructor(
                     profile.recordTabPlayable()
                     return@withDeadline StreamLadder(rows)
                 }
-                empty.addSuppressed(PlaybackDiagnosticException("video-tab-no-model ${trace.summary()}"))
+                empty.addSuppressed(
+                    PlaybackDiagnosticException("video-tab-no-model codec-only ${trace.summary()}")
+                )
 
-                val alternateHost = PlayRetryPlan.host(0)
+                // 备用接入点必须与主接入点不同：PlayRetryPlan.hosts[0] 与 VideoTabLink.HOST
+                // 是同一个域名，直接取 host(0) 会让下面的「换一台再取」退化成同域重放，
+                // 分支恒不进入，报文里只剩 alternate-model 一步注定 200/0B 的 POST。
+                val alternateHost = PlayRetryPlan.hosts.firstOrNull { it != VideoTabLink.HOST }
+                    ?: VideoTabLink.HOST
                 // 同一集在不同接入点可能下发不同档位：主接入点只剩 bytevc2 时，换一台再取一次。
                 if (alternateHost != VideoTabLink.HOST) {
                     val retryRows = runCatching {
@@ -1168,7 +1185,9 @@ constructor(
                                 request.newBuilder(), transport, trace, PlaybackRequestTrace.Stage.GET,
                             ),
                             id,
-                        )
+                        ) { model ->
+                            FplayLink.ladder(model, transport, profile.videoUa, profile.cookie)
+                        }
                     }.getOrNull().orEmpty()
                     if (retryRows.isNotEmpty()) {
                         profile.recordTabPlayable()
@@ -1290,7 +1309,10 @@ constructor(
             if (!response.isSuccessful) throw ContentHttpException(response.code)
             response.body?.string().orEmpty()
         }
-        val rows = VideoTabLink.parse(text, id)
+        val rows = VideoTabLink.parse(text, id) { model ->
+            // 本集只下发 bytevc2 时改走 fallback_api（fplay）换 h265。
+            FplayLink.ladder(model, transport, active.videoUa, active.cookie)
+        }
         // 返回全部可解码档位：下游 StreamLadder.select 会按 maxQuality 与解码能力挑选，
         // 只留一档会丢掉「高码率不可解时退回低档」的余地。
         return StreamLadder(rows)

@@ -77,7 +77,9 @@ internal object PlaybackModels {
                 val meta=entry.optJSONObject("video_meta")
                 val width=entry.optInt("vwidth",meta?.optInt("vwidth",0) ?: 0); val height=entry.optInt("vheight",meta?.optInt("vheight",0) ?: 0)
                 val dimensions=if(width>0 && height>0) minOf(width,height).toString() else ""
-                val quality=ContentRepository.qualityNumber(entry.str("quality_desc").ifEmpty { meta?.str("definition").orEmpty() }.ifEmpty { dimensions.ifEmpty { entry.str("height").ifEmpty { entry.str("vheight").ifEmpty { entry.str("quality").ifEmpty { name } } } } })
+                // fplay 的档位把 definition 放在条目层（video_meta 缺省），优先用它标称画质，
+                // 否则会退回实测高度（540p 档的 vheight=576 会被显示成 576P）。
+                val quality=ContentRepository.qualityNumber(entry.str("quality_desc").ifEmpty { meta?.str("definition").orEmpty() }.ifEmpty { entry.str("definition") }.ifEmpty { dimensions.ifEmpty { entry.str("height").ifEmpty { entry.str("vheight").ifEmpty { entry.str("quality").ifEmpty { name } } } } })
                 val label = entry.str("codec_type").ifEmpty { meta?.str("codec_type").orEmpty() }.lowercase()
                 Rendition(quality, label, width.takeIf { it > 0 }, height.takeIf { it > 0 }, resolved, key,
                     backup?.takeUnless { it == resolved })

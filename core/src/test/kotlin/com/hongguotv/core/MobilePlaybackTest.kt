@@ -21,9 +21,11 @@ class MobilePlaybackTest {
         typed: Boolean = false,
         stringModel: Boolean = false,
         onlyBytevc2: Boolean = false,
+        fallbackApi: String? = null,
     ): String {
         val model = JSONObject("""{"video_list":[{"video_meta":{"codec_type":"bytevc2","vwidth":720,"vheight":1280},"main_url":"https://example.org/unsupported"},{"video_meta":{"codec_type":"h264","vwidth":720,"vheight":1280},"main_url":"https://example.org/video"}]}""")
         if (onlyBytevc2) model.getJSONArray("video_list").remove(1)
+        if (fallbackApi != null) model.put("fallback_api", JSONObject().put("fallback_api", fallbackApi))
         val entries = JSONObject().put(id, JSONObject().put("video_model", if (stringModel) model.toString() else model))
         return JSONObject().put("code", 0).put("data", if (typed) JSONObject().put("1004", entries) else entries).toString()
     }
@@ -235,18 +237,58 @@ class MobilePlaybackTest {
 
         val rendition = repository.streamLadderWithCompatibility("123").renditions.single()
         assertEquals("https://example.org/video", rendition.url)
+        // video_tab 主域只给 bytevc2 → 换一台接入点重取（仍是 bytevc2）→ 备用 POST 给可解码档。
         assertEquals(
             listOf(
                 "POST" to "api5-normal-sinfonlinea.fqnovel.com",
                 "GET" to "api5-normal-sinfonlineb.fqnovel.com",
-                "POST" to "api5-normal-sinfonlineb.fqnovel.com",
+                "GET" to "api5-normal-hl.fqnovel.com",
+                "POST" to "api5-normal-hl.fqnovel.com",
             ),
             requests.map { it.method to it.url.host },
         )
-        assertEquals(requests[0].url.encodedPath, requests[2].url.encodedPath)
+        assertEquals(requests[0].url.encodedPath, requests[3].url.encodedPath)
         for (parameter in listOf("iid", "device_id", "cdid")) {
             assertEquals(listOf(requests[0].url.queryParameter(parameter)), requests.map { it.url.queryParameter(parameter) }.distinct())
         }
+    }
+
+    /**
+     * 现网部分分集只下发 bytevc2（H.266），电视解码器不支持。模型里的 fallback_api
+     * 是官方留的第二条通道，把 codec_type 改成 1 能换出 h265；本用例锁定这条恢复路径，
+     * 防止再次退化成「只有 bytevc2 → 整条链路判死」。
+     */
+    @Test fun bytevc2OnlyTabModelRecoversHevcThroughFallbackApi() {
+        val requests = mutableListOf<Request>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            requests += request
+            val body = when {
+                request.url.host.startsWith("vas-") -> """
+                    {"code":0,"video_info":{"code":0,"data":{"key_seed":"","video_list":{
+                    "video_1":{"definition":"360p","codec_type":"h265","vwidth":640,"vheight":360,"main_url":"https://cdn.example.org/h265-360.mp4","encrypt":false},
+                    "video_2":{"definition":"1080p","codec_type":"h265","vwidth":1920,"vheight":1080,"main_url":"https://cdn.example.org/h265-1080.mp4","encrypt":false}}}}}
+                """.trimIndent()
+                request.method == "GET" -> model(
+                    onlyBytevc2 = true,
+                    fallbackApi = "https://vas-lf-x.snssdk.com/video/fplay/1/abc/v0d0fg10004dbkai7q7",
+                )
+                else -> ""
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").body(body.toResponseBody()).build()
+        }.build()
+        val repository = ContentRepository(
+            http = client,
+            playbackSession = PlaybackDeviceSession { DeviceRegister.Registered("123456", "654321") },
+        )
+
+        val rows = repository.streamLadderWithCompatibility("123").renditions
+        assertEquals(listOf(360, 1080), rows.map { it.quality })
+        assertTrue("expected h265 only, got ${rows.map { it.codec }}", rows.all { it.codec == "h265" })
+        assertEquals("https://cdn.example.org/h265-1080.mp4", rows.last().url)
+        val fplay = requests.single { it.url.host == "vas-lf-x.snssdk.com" }
+        assertEquals("1", fplay.url.queryParameter("codec_type"))
     }
 
     @Test fun emptyAlternateModelRetainsTheUnsupportedTabAndPrimaryDiagnostics() {
@@ -264,9 +306,9 @@ class MobilePlaybackTest {
         assertFalse(error.allPlaybackModelsEmpty)
         assertEquals("stage=mobile-model", error.suppressed.filterIsInstance<EmptyPlaybackResponseException>().single().detail)
         assertTrue(error.suppressed.filterIsInstance<PlaybackDiagnosticException>().any {
-            it.detail.startsWith("video-tab-no-compatible-source ") && it.detail.endsWith("alternate-model=b")
+            it.detail.startsWith("video-tab-no-compatible-source ") && it.detail.endsWith("alternate-model=hl")
         })
-        assertEquals(listOf("POST", "GET", "POST"), requests.map { it.method })
+        assertEquals(listOf("POST", "GET", "GET", "POST"), requests.map { it.method })
     }
 
     @Test fun healthyModelAndUpstreamBackoffDoNotUseTab() {
@@ -296,9 +338,10 @@ class MobilePlaybackTest {
             if (request.method == "GET" && tabFailure != null) throw tabFailure
             val body = when {
                 request.method == "GET" -> tab
-                request.url.host == "api5-normal-sinfonlineb.fqnovel.com" ->
-                    checkNotNull(alternateMobile) { "Unexpected alternate mobile model request" }
-                else -> mobile
+                // 主模型域用 mobile，其余（备用接入点 b/hl）用 alternateMobile：
+                // 备用 host 已不再等同于 video_tab 主域，不能再按域名常量硬编码。
+                request.url.host == "api5-normal-sinfonlinea.fqnovel.com" -> mobile
+                else -> checkNotNull(alternateMobile) { "Unexpected alternate mobile model request" }
             }
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
                 .code(200).message("OK").body(body.toResponseBody()).apply {

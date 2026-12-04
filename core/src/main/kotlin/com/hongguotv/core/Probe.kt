@@ -3,6 +3,7 @@ package com.hongguotv.core
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.OkHttpClient
+import java.io.IOException
 
 fun main(args: Array<String>) {
     val repository = if (args.contains("--http1")) ContentRepository(http = OkHttpClient.Builder()
@@ -23,8 +24,20 @@ fun main(args: Array<String>) {
         feedScan(repository, args)
         return
     }
+    if (args.contains("--feed-series-scan")) {
+        feedSeriesScan(repository, args)
+        return
+    }
     if (args.contains("--play-scan")) {
         playScan(args)
+        return
+    }
+    if (args.contains("--play-dump")) {
+        playDump(args)
+        return
+    }
+    if (args.contains("--play-fetch")) {
+        playFetch(repository, args)
         return
     }
     if (args.contains("--play-consist")) {
@@ -2335,23 +2348,33 @@ private fun verifyFix(repo: ContentRepository, args: Array<String>) {
 private fun verifySeries(repo: ContentRepository, args: Array<String>) {
     val at = args.indexOf("--verify-series")
     val seriesId = args.getOrNull(at + 1)?.takeIf { it.matches(Regex("[0-9]{1,30}")) }
-        ?: error("用法: --verify-series <seriesId>")
+        ?: error("用法: --verify-series <seriesId> [--limit N]")
+    // 默认扫全集：只抽前几集看不出「放一半失败」，失败往往落在中后段某一集。
+    val limit = args.getOrNull(args.indexOf("--limit") + 1)?.toIntOrNull() ?: Int.MAX_VALUE
     try {
         val detail = repo.detail(seriesId)
         println("verify-series detail; title=${detail.series.title}; episodes=${detail.episodes.size}")
-        for ((index, video) in detail.episodes.take(3).withIndex()) {
+        var ok = 0
+        val failed = mutableListOf<String>()
+        for ((index, video) in detail.episodes.take(limit).withIndex()) {
             val started = System.currentTimeMillis()
             val outcome = runCatching { repo.streamLadderWithBackup(video) }
             val cost = System.currentTimeMillis() - started
             outcome.exceptionOrNull()?.let {
-                println("verify-series ep${index + 1}; cost=${cost}ms; " +
+                failed += "ep${index + 1}/$video"
+                println("verify-series ep${index + 1} id=$video; cost=${cost}ms; " +
                     "error=${it.javaClass.simpleName}: ${it.message?.take(100)}")
+                it.suppressed.forEach { cause ->
+                    if (cause is PlaybackDiagnosticException) println("    diag: ${cause.detail}")
+                }
                 return@let
             }
+            ok++
             val rows = outcome.getOrThrow().renditions
-            println("verify-series ep${index + 1}; cost=${cost}ms; tiers=${rows.size}; " +
+            println("verify-series ep${index + 1} id=$video; cost=${cost}ms; tiers=${rows.size}; " +
                 "quality=${rows.map { it.quality }}; codec=${rows.map { it.codec }}")
         }
+        println("verify-series result ok=$ok failed=${failed.size} ${failed.joinToString(" ")}")
     } finally {
         repo.http.connectionPool.evictAll()
         repo.http.dispatcher.executorService.shutdown()
@@ -2457,6 +2480,239 @@ private fun playScan(args: Array<String>) {
             )
         }
         println("scan[$platform] ok=$ok/${ids.size}")
+    } finally {
+        repo.http.connectionPool.evictAll()
+        repo.http.dispatcher.executorService.shutdown()
+    }
+}
+
+/**
+ * 取址响应原文探针：定位「返回了 200 + 非空正文，但解析不出本集模型」的真实结构。
+ *
+ * 生产链路只把 `stage=video-tab-*` 这一层带进诊断，看不到上游到底回了什么；
+ * 这里按三台接入点各打一次 video_tab，打印 code / data 键 / video_model_data 的键
+ * 与条目内字段，并抽样片源字段，用来区分「id 不匹配」「结构改版」「本集未下发」。
+ *
+ * `--matrix` 追加参数矩阵：把 device_level / use_os_player / need_mp4_align 逐组合扫一遍，
+ * 用于判断「本集只有 bytevc2」是上游固定下发，还是能被某个协商参数换出 bytevc1。
+ */
+private fun playDump(args: Array<String>) {
+    val at = args.indexOf("--play-dump")
+    val id = args.getOrNull(at + 1)?.takeIf { it.matches(Regex("[0-9]{1,30}")) }
+        ?: error("用法: --play-dump <videoId> [--raw] [--matrix]")
+    val raw = args.contains("--raw")
+    val matrix = args.contains("--matrix")
+    val session = PlaybackDeviceSession()
+    val repo = ContentRepository(playbackSession = session)
+    val client = repo.http.newBuilder().cookieJar(okhttp3.CookieJar.NO_COOKIES).build()
+    try {
+        val identity = session.profile(repo.http)
+        for (host in PlayRetryPlan.hosts) {
+            val now = System.currentTimeMillis()
+            val request = VideoTabLink.request(id, identity.values, now, identity.videoUa, identity.cookie, host)
+            val (code, text) = runCatching {
+                RequestScope.execute(client.newCall(request)) { r -> r.code to r.body?.string().orEmpty() }
+            }.getOrElse { -1 to "ERR:${it.javaClass.simpleName}:${it.message}" }
+            println("== video_tab [${PlayRetryPlan.tag(host)}] http=$code bytes=${text.toByteArray().size}")
+            describeTabPayload(text, id, raw)
+        }
+        if (matrix) {
+            val variants = buildList {
+                for (level in listOf("0", "1", "2", "3")) {
+                    for (osPlayer in listOf("0", "1")) {
+                        for (align in listOf("0", "1")) {
+                            add(mapOf(
+                                "device_level" to level,
+                                "use_os_player" to osPlayer,
+                                "need_mp4_align" to align,
+                            ))
+                        }
+                    }
+                }
+            }
+            println("== matrix variants=${variants.size} host=b")
+            for (variant in variants) {
+                val now = System.currentTimeMillis()
+                val request = tabRequest(identity, id, now, variant)
+                val text = runCatching {
+                    RequestScope.execute(client.newCall(request)) { r -> r.body?.string().orEmpty() }
+                }.getOrElse { "" }
+                val codecs = runCatching {
+                    VideoTabLink.parse(text, id).groupingBy { it.codec.ifEmpty { "?" } }.eachCount()
+                }.getOrElse { mapOf("ERR:${it.javaClass.simpleName}" to 1) }
+                println("  ${variant.entries.joinToString(",") { "${it.key}=${it.value}" }} bytes=${text.length} codecs=$codecs")
+            }
+        }
+    } finally {
+        repo.http.connectionPool.evictAll()
+        repo.http.dispatcher.executorService.shutdown()
+    }
+}
+
+/** 与 [VideoTabLink.request] 同构，但允许覆盖业务参数，仅供参数矩阵探针使用。 */
+private fun tabRequest(
+    identity: PlaybackDeviceSession.Profile,
+    id: String,
+    now: Long,
+    overrides: Map<String, String>,
+): okhttp3.Request {
+    val values = LinkedHashMap(identity.values).apply {
+        put("video_id", id)
+        put("video_id_type", "0")
+        put("device_level", "1")
+        put("need_all_video_definition", "1")
+        put("need_mp4_align", "0")
+        put("use_os_player", "0")
+        put("video_platform", "1024")
+        put("source", "0")
+        put("from_video_id", "")
+        putAll(overrides)
+    }
+    val base = "https://${VideoTabLink.HOST}/reading/bookapi/video_tab/multi_video_model/v1/"
+    val signed = Signer(clock = { now }, device = values, mobileV5 = true)
+        .signPlayback(base, values, null, now = now)
+    val builder = okhttp3.Request.Builder().url(signed.url)
+    signed.headers.forEach { (key, value) -> if (key != "User-Agent") builder.header(key, value) }
+    builder.header("User-Agent", identity.videoUa)
+    if (identity.cookie.isNotBlank()) builder.header("Cookie", identity.cookie)
+    return builder.get().build()
+}
+
+private fun describeTabPayload(text: String, id: String, raw: Boolean) {
+    if (text.startsWith("ERR:")) {
+        println("   $text")
+        return
+    }
+    if (text.isBlank()) {
+        println("   <empty body>")
+        return
+    }
+    val root = runCatching { org.json.JSONObject(text) }.getOrNull() ?: run {
+        println("   not-json head=${text.take(240)}")
+        return
+    }
+    println("   code=${root.optInt("code")} message=${root.optString("message").take(60)}")
+    println("   root.keys=${root.keys().asSequence().toList()}")
+    val data = root.optJSONObject("data") ?: run {
+        println("   no data object")
+        return
+    }
+    println("   data.keys=${data.keys().asSequence().toList()}")
+    val group = data.optJSONObject("video_model_data")
+    if (group == null) {
+        println("   no video_model_data; data.head=${data.toString().take(400)}")
+        return
+    }
+    val keys = group.keys().asSequence().toList()
+    println("   video_model_data.keys=$keys containsRequested=${keys.contains(id)}")
+    for (key in keys.take(2)) {
+        val entry = group.optJSONObject(key) ?: continue
+        println("   [$key] entry.keys=${entry.keys().asSequence().toList()}")
+        val model = when (val value = entry.opt("video_model") ?: entry.opt("video_model_data")) {
+            is org.json.JSONObject -> value
+            is String -> runCatching { org.json.JSONObject(value) }.getOrNull()
+            else -> null
+        } ?: entry
+        println("   [$key] model.keys=${model.keys().asSequence().toList()}")
+        // 标量字段（fallback_api / media_type / status / version / url_expire）是判断
+        // 「本集只有 bytevc2」时还有没有第二条取址通道的唯一线索，逐项打出来。
+        val scalars = model.keys().asSequence().filter { field ->
+            model.opt(field) !is org.json.JSONObject && model.opt(field) !is org.json.JSONArray
+        }.map { field -> "$field=${model.optString(field).take(160)}" }.toList()
+        if (scalars.isNotEmpty()) println("   [$key] model.scalars=$scalars")
+        // fallback_api 是官方给的第二条取址通道（vas fplay），带 codec_type 协商位；
+        // 本集只有 bytevc2 时它是唯一还能换出 HEVC 的入口，完整打印便于逐个 codec_type 试。
+        PlaybackModels.fallback(model)?.let { println("   [$key] fallback_api=$it") }
+        val list = model.opt("video_list")
+        when (list) {
+            is org.json.JSONArray -> {
+                val rows = (0 until list.length()).mapNotNull { list.optJSONObject(it) }
+                println("   [$key] video_list(n=${rows.size})=" + rows.take(6).map { row ->
+                    val meta = row.optJSONObject("video_meta")
+                    val codec = row.optString("codec_type").ifEmpty { meta?.optString("codec_type").orEmpty() }
+                    val quality = row.optString("quality").ifEmpty { meta?.optString("quality").orEmpty() }
+                    "$codec/$quality/${row.optInt("vwidth")}x${row.optInt("vheight")}/url=${row.optString("main_url").take(28)}"
+                })
+            }
+            is org.json.JSONObject -> println("   [$key] video_list(object).keys=${list.keys().asSequence().toList()}")
+            else -> println("   [$key] video_list missing")
+        }
+    }
+    if (raw) println("   raw=${text.take(3000)}")
+}
+
+/**
+ * 取址结果可播性验证：取一集的档位表，并对最高档发 Range 请求，
+ * 确认解密后的地址真能出字节（而不是只有 URL 没有内容）。
+ */
+private fun playFetch(repo: ContentRepository, args: Array<String>) {
+    val at = args.indexOf("--play-fetch")
+    val id = args.getOrNull(at + 1)?.takeIf { it.matches(Regex("[0-9]{1,30}")) }
+        ?: error("用法: --play-fetch <videoId>")
+    val client = repo.http.newBuilder().cookieJar(okhttp3.CookieJar.NO_COOKIES).build()
+    try {
+        val ladder = repo.streamLadderVideoTab(id)
+        val rows = ladder.renditions
+        println("fetch id=$id tiers=${rows.size} " +
+            "quality=${rows.map { it.quality }} codecs=${rows.map { it.codec }}")
+        val best = rows.maxByOrNull { it.quality.toInt() } ?: run { println("fetch no-tier"); return }
+        val response = RequestScope.execute(client.newCall(
+            okhttp3.Request.Builder().url(best.url)
+                .header("Range", "bytes=0-65535")
+                .header("User-Agent", "com.phoenix.read/73932 (Linux; U; Android 12; zh_CN_#Hans; PGT-AN10; Build/V417IR;tt-ok/3.12.13.20)")
+                .get().build()
+        )) { r -> Triple(r.code, r.header("Content-Range"), r.body?.bytes()?.size ?: 0) }
+        println("fetch best=${best.quality}P codec=${best.codec} http=${response.first} " +
+            "range=${response.second} bytes=${response.third} keyed=${best.key != null}")
+    } catch (problem: IOException) {
+        println("fetch FAIL ${problem.javaClass.simpleName}: ${problem.message}")
+        problem.suppressed.forEach { if (it is PlaybackDiagnosticException) println("    diag: ${it.detail}") }
+    } finally {
+        repo.http.connectionPool.evictAll()
+        repo.http.dispatcher.executorService.shutdown()
+    }
+}
+
+/**
+ * 推荐流多集取址回归：对推荐页前 N 部作品，各取前 M 集走生产取址链路，
+ * 命中失败时打印该集 id 与整条诊断链，用于复现「前几集正常、中途某集取不到」。
+ */
+private fun feedSeriesScan(repo: ContentRepository, args: Array<String>) {
+    val at = args.indexOf("--feed-series-scan")
+    val series = args.getOrNull(at + 1)?.toIntOrNull()?.coerceIn(1, 40) ?: 6
+    val perSeries = args.getOrNull(args.indexOf("--limit") + 1)?.toIntOrNull()?.coerceIn(1, 200) ?: 12
+    val feed = RecommendationFeed(repo.http, cursor = RecommendationCursor())
+    val items = feed.page(1).items.take(series)
+    println("feed-series-scan series=${items.size} perSeries=$perSeries")
+    var ok = 0
+    var fail = 0
+    val failures = mutableListOf<String>()
+    try {
+        for (item in items) {
+            val episodes = runCatching { repo.detail(item.id).episodes }.getOrElse { emptyList() }
+            if (episodes.isEmpty()) {
+                failures += "${item.id}:no-episode"
+                continue
+            }
+            for ((index, video) in episodes.take(perSeries).withIndex()) {
+                val result = runCatching { repo.streamLadderWithBackup(video) }
+                val error = result.exceptionOrNull()
+                if (error == null) {
+                    ok++
+                    continue
+                }
+                fail++
+                failures += "${item.id}#${index + 1}:$video"
+                println(
+                    "feed-series-scan FAIL ${item.title.take(12)} series=${item.id} ep=${index + 1} id=$video " +
+                        "error=${error.javaClass.simpleName}: ${error.message?.take(80)}"
+                )
+                error.suppressed.forEach { cause ->
+                    if (cause is PlaybackDiagnosticException) println("    diag: ${cause.detail}")
+                }
+            }
+        }
+        println("feed-series-scan result ok=$ok fail=$fail failures=$failures")
     } finally {
         repo.http.connectionPool.evictAll()
         repo.http.dispatcher.executorService.shutdown()
