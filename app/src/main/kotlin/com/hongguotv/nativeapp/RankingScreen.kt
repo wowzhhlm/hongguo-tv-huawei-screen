@@ -72,6 +72,18 @@ internal class RankingScreen(
         title.addView(label("方向键选剧  ·  确定看详情  ·  长按更多", 12f, TvStyle.muted))
         addView(title)
         val bar = row()
+        // 榜单有十个（官方七榜 + 真人剧/漫剧/AI 剧三个类型榜），一行放不下时会挤掉
+        // 右侧「筛选题材 / 刷新」。改成横向滚动条：榜单区可滚、筛选与刷新始终可见。
+        val strip = android.widget.HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            isFillViewport = false
+            isFocusable = false
+            clipToPadding = false
+        }
+        val boardRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
         RankBoard.entries.forEach { board ->
             val control =
                 button(board.label) {
@@ -87,9 +99,9 @@ internal class RankingScreen(
                         isSelected = state.board == board
                         nextFocusUpId = id
                     }
-            // 榜单数增加后按钮宽度按数量收缩，保证一行放得下且不挤压「筛选题材/刷新」。
+            // 榜单数增加后按钮宽度按数量收缩，尽量让常看的几个榜一屏排开。
             val buttonWidth = if (RankBoard.entries.size > 6) 84 else 92
-            bar.addView(
+            boardRow.addView(
                 control,
                 params().apply {
                     width = dp(buttonWidth)
@@ -98,11 +110,12 @@ internal class RankingScreen(
             )
             controls += control
         }
-        bar.addView(View(activity), params(0, 1).apply { weight = 1f })
+        strip.addView(boardRow, params(-2, -2))
+        bar.addView(strip, LinearLayout.LayoutParams(0, -2).apply { weight = 1f })
         filterButton = button("筛选题材") { chooseTopic() }.apply { nextFocusUpId = id }
         refreshButton = button("刷新") { maybeRefresh(state.board, force = true) }
             .apply { nextFocusUpId = id }
-        bar.addView(filterButton, params(-2))
+        bar.addView(filterButton, params(-2).apply { leftMargin = dp(8) })
         bar.addView(refreshButton, params(-2).apply { leftMargin = dp(8) })
         controls += filterButton
         controls += refreshButton

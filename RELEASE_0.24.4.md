@@ -29,21 +29,24 @@
 
 ## 四、排行榜接官方榜单
 
-榜单来源从「综合 / 真人剧 / 漫剧 / AI 剧」四个热度榜，改为官方站点在架榜单，路由与 `rankKey` 均取自榜单页 SSR 数据：
+榜单来源从「综合 / 真人剧 / 漫剧 / AI 剧」四个热度榜，改为官方站点 `/rank/` 导航栏在架的七个榜单（顺序与官网一致），路由与 `rankKey` 均取自榜单页 SSR 数据：
 
 | 榜单 | 路由 | rankKey |
 |---|---|---|
 | 热播榜 | `hot-drama` | `hongguo` |
 | 臻果榜 | `prestige-drama` | `hongguo-prestige` |
-| 收藏榜 | `followed-drama` | `hongguo-followed` |
+| 预约榜 | `subscribe-drama` | `hongguo-subscribe` |
 | 新剧榜 | `new-drama` | `hongguo-new` |
-| 真人剧 | `hot-real-drama` | `real` |
-| 漫剧 | `hot-comic-drama` | `comic` |
-| AI 剧 | `hot-ai-drama` | `ai` |
+| 热搜榜 | `hot-search-drama` | `hongguo-hot_search` |
+| 必看榜 | `must-watch-drama` | `hongguo-must_watch` |
+| 收藏榜 | `followed-drama` | `hongguo-followed` |
 
-- 解析沿用既有 `ComicRank`（`loaderData[rank_<route>/page]` → `rankList` + `pagination`），新增榜单不需新的解析器。
-- 页面标题随榜单切换（「臻果榜」「收藏榜」…），按钮宽度按榜数自适应，一行放得下。
-- 榜单数增至 7 个，缓存仍按榜独立、TTL 10 分钟。
+真人剧 / 漫剧 / AI 剧三个内容类型子榜保留在导航栏末尾（热播榜的分类维度），共十个榜。
+
+- 解析沿用既有 `ComicRank`（`loaderData[rank_<route>/page]` → `rankList` + `pagination`）；解析器会校验 SSR 里的 `rankKey` 与目标榜一致，错榜直接报错而不是串数据。
+- 页面标题随榜单切换（「臻果榜」「热搜榜」…）。
+- 十个榜一行放不下，榜单条改为横向滚动：方向键移到屏外按钮时自动滚动，右侧「筛选题材 / 刷新」始终可见（此前 7 个榜时这两个按钮已被挤出屏幕）。
+- 缓存仍按榜独立、TTL 10 分钟。
 
 ## 五、简介可展开全文
 
