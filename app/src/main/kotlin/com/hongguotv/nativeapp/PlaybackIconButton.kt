@@ -27,11 +27,14 @@ internal class PlaybackIconButton(context: Context, private val action: String) 
         invalidate()
     }
     override fun onDraw(canvas: Canvas) {
-        if (action == "speed") {
-            val label = text.toString().substringAfterLast(' ')
+        // 「选集」「倍速」用文字，遥控器上比图标更容易一眼认出。
+        if (action == "speed" || action == "episodes") {
+            val label =
+                if (action == "speed") text.toString().substringAfterLast(' ') else text.toString()
             val pen = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                 color = TvStyle.text
-                textSize = 24 * resources.displayMetrics.scaledDensity
+                // 两字标签留出左右边距，三字以上（如 倍速 1.5× 的标签部分）自动缩字号。
+                textSize = (if (label.length <= 2) 22 else 20) * resources.displayMetrics.scaledDensity
                 typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
                 textAlign = android.graphics.Paint.Align.CENTER
             }

@@ -738,17 +738,20 @@ constructor(
         return CatalogPage(valid(list), tab.optBoolean("has_more", false) && page < 100)
     }
 
-    private val producerCredits = linkedMapOf<String, ProducerCredit>()
+    private val producerCredits = linkedMapOf<String, Producer>()
 
-    private fun producerMetadata(ids: List<String>): Map<String, ProducerCredit> {
+    private fun producerMetadata(ids: List<String>): Map<String, Producer> {
         require(ids.all { it.matches(Regex("[0-9]{1,30}")) })
         val result = synchronized(producerCredits) { producerCredits.filterKeys { it in ids } }.toMutableMap()
         for (batch in ids.distinct().filterNot { it in result }.chunked(20)) {
-            val signed = signer.sign(
-                "https://api5-normal-sinfonlinec.fqnovel.com/reading/bookapi/multi-detail/v1/",
-                VendorConstants.device + mapOf("book_id" to batch.joinToString(","), "book_type" to "2"),
-            )
-            val rows = Producers.parse(JSONObject(text(signed.url, signed))).filterKeys { it in batch }
+            // 主链路是内容分发域的主体资料；旧 bookapi 只在它整批失败时兜底，
+            // 现网该接口对短剧常回 200 + 空正文，是「制作方资料读取失败」的直接来源。
+            // 两条都失败时把异常抛给界面，按钮保留「重试」而不是显示「暂无资料」。
+            val rows =
+                runCatching { fetchCreatorCredits(batch) }
+                    .recoverCatching { fetchLegacyCredits(batch) }
+                    .getOrThrow()
+                    .filterKeys { it in batch }
             result.putAll(rows)
             synchronized(producerCredits) {
                 producerCredits.putAll(rows)
@@ -758,7 +761,33 @@ constructor(
         return result
     }
 
-    fun producer(id: String): Producer? = producerMetadata(listOf(id))[id]?.producer
+    /** `main_creator_users_group` 批量取主体；`req_ids` 必须是数字，否则网关 400。 */
+    private fun fetchCreatorCredits(batch: List<String>): Map<String, Producer> {
+        val numbers = batch.mapNotNull { it.toLongOrNull() }
+        if (numbers.size != batch.size) throw IOException("作品 id 超出可编码范围")
+        val payload =
+            JSONObject()
+                .put("req_ids", JSONArray(numbers))
+                .put("req_fields", JSONArray().put("main_creator_users_group"))
+                .toString()
+                .toByteArray()
+        val signed = signer.sign(
+            "https://api5-normal-sinfonlinea.fqnovel.com/reading/distribution/book_pack_fields/inner_feed_detail/v1/",
+            VendorConstants.device,
+            payload,
+        )
+        return Producers.parseCreators(JSONObject(text(signed.url, signed)))
+    }
+
+    private fun fetchLegacyCredits(batch: List<String>): Map<String, Producer> {
+        val signed = signer.sign(
+            "https://api5-normal-sinfonlinec.fqnovel.com/reading/bookapi/multi-detail/v1/",
+            VendorConstants.device + mapOf("book_id" to batch.joinToString(","), "book_type" to "2"),
+        )
+        return Producers.parse(JSONObject(text(signed.url, signed)))
+    }
+
+    fun producer(id: String): Producer? = producerMetadata(listOf(id))[id]
 
     /** Known related works are useful even when the upstream search service is unavailable. */
     fun relatedProducerWorks(producer: Producer, current: Series): List<Series> {

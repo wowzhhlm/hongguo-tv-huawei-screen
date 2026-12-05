@@ -32,6 +32,10 @@ fun main(args: Array<String>) {
         playScan(args)
         return
     }
+    if (args.contains("--producer-probe")) {
+        producerProbe(args)
+        return
+    }
     if (args.contains("--play-dump")) {
         playDump(args)
         return
@@ -2480,6 +2484,99 @@ private fun playScan(args: Array<String>) {
             )
         }
         println("scan[$platform] ok=$ok/${ids.size}")
+    } finally {
+        repo.http.connectionPool.evictAll()
+        repo.http.dispatcher.executorService.shutdown()
+    }
+}
+
+/**
+ * 制作方资料双路对照探针。
+ *
+ * 旧路径 `reading/bookapi/multi-detail/v1/`（book_id + book_type=2）取的是书稿的
+ * `author` 字段，短剧作品常常没有作者署名或直接返回业务错误，界面就落到
+ * 「制作方资料读取失败 · 重试」。官方客户端的制作方来自内容分发域的
+ * `book_pack_fields/inner_feed_detail/v1/`：`main_creator_users_group` 里按
+ * `group_type`（出品方 / 制作方 / 演员）分组，`ugc_user_infos[].base_info.user_name`
+ * 是名称、`user_id` 是主体 id。
+ *
+ * 这里两条都打一遍，只用于确认现行上游的可用性与字段形态。
+ */
+private fun producerProbe(args: Array<String>) {
+    val at = args.indexOf("--producer-probe")
+    val id = args.getOrNull(at + 1)?.takeIf { it.matches(Regex("[0-9]{1,30}")) }
+        ?: error("用法: --producer-probe <seriesId>")
+    val http = OkHttpClient()
+    val values = VendorConstants.device
+    fun dump(label: String, request: okhttp3.Request) {
+        val (code, text) = try {
+            RequestScope.execute(http.newCall(request)) { r -> r.code to r.body?.string().orEmpty() }
+        } catch (e: Exception) {
+            -1 to "ERR:${e.javaClass.simpleName}:${e.message}"
+        }
+        println("== $label http=$code bytes=${text.toByteArray().size}")
+        println(text.take(600))
+        println()
+    }
+    fun builder(signed: Signer.Request): okhttp3.Request.Builder {
+        val b = okhttp3.Request.Builder().url(signed.url)
+        for ((k, v) in signed.headers) b.header(k, v)
+        return b
+    }
+    try {
+        val legacy = Signer().sign(
+            "https://api5-normal-sinfonlinec.fqnovel.com/reading/bookapi/multi-detail/v1/",
+            values + mapOf("book_id" to id, "book_type" to "2"),
+        )
+        dump("legacy multi-detail", builder(legacy).build())
+
+        val payload =
+            org.json.JSONObject()
+                .put("req_ids", org.json.JSONArray().put(id.toLong()))
+                .put(
+                    "req_fields",
+                    org.json.JSONArray().put("main_creator_users_group").put("video_origin_book"),
+                )
+                .toString()
+                .toByteArray()
+        val feed = Signer().sign(
+            "https://api5-normal-sinfonlinea.fqnovel.com/reading/distribution/book_pack_fields/inner_feed_detail/v1/",
+            values,
+            payload,
+        )
+        dump(
+            "inner_feed_detail",
+            builder(feed).post(payload.toRequestBody("application/json; charset=UTF-8".toMediaType()))
+                .build(),
+        )
+        val series = Signer().sign(
+            "https://api5-normal-sinfonlinea.fqnovel.com/reading/distribution/book_pack_fields/series_detail_info/v1/",
+            values,
+            org.json.JSONObject()
+                .put("book_pack_channel", "series_detail_info")
+                .put("req_ids", org.json.JSONArray().put(id.toLong()))
+                .put(
+                    "req_fields",
+                    org.json.JSONArray().put("video_tag_info").put("announcement_info"),
+                )
+                .toString()
+                .toByteArray(),
+        )
+        val body = series.body ?: ByteArray(0)
+        dump(
+            "series_detail_info",
+            builder(series).post(body.toRequestBody("application/json; charset=UTF-8".toMediaType()))
+                .build(),
+        )
+    } finally {
+        http.connectionPool.evictAll()
+        http.dispatcher.executorService.shutdown()
+    }
+    val repo = ContentRepository()
+    try {
+        println("repository.producer(id=$id) = ${repo.producer(id)}")
+    } catch (e: Exception) {
+        println("repository.producer(id=$id) failed: ${e.javaClass.simpleName}: ${e.message}")
     } finally {
         repo.http.connectionPool.evictAll()
         repo.http.dispatcher.executorService.shutdown()

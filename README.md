@@ -4,6 +4,23 @@
 
 ---
 
+## 更新：v0.24.6（2026-12-05）制作方资料改走主体资料接口，播放页选集改文字
+
+- APK：`hongguo-screen-v0.24.6.apk`，4,438,700 字节，versionCode `49`。
+- 签名沿用 v1 + v2，证书 SHA-256 `6a205e7509e70d8ee534c39a82d95b7c675a1c2e92d0420629b7341ce2e4d6bc`，可直接覆盖安装，数据不丢。
+- SHA-256：`dd07a8d6e29fc6481c87237cd4227f76350b8c5b22ebedbef5999d53d10257cb`。
+
+改动：
+
+1. **制作方资料**：详情页不再读书稿接口 `bookapi/multi-detail`（对短剧返回 `200` + 空正文，界面报「制作方资料读取失败 · 重试」），改读官方主体资料 `book_pack_fields/inner_feed_detail` 的 `main_creator_users_group`，按制作方 → 出品方 → 其他分组取名；旧接口降级为兜底。
+2. **播放页选集**：九宫格图标改为「选集」文字，遥控器一眼可见。
+3. **集数进度**：HUD 标题改为「剧名 · 第 N 集 / 共 M 集」。
+4. **验证**：报障剧 `斩神官：神灾之体` 取到「麒麟创作」；`:core:test` 432、`:app:testDebugUnitTest` 375 全通过。
+
+详见 [`RELEASE_0.24.6.md`](RELEASE_0.24.6.md)。
+
+---
+
 ## 更新：v0.24.5（2026-12-04）修复「放到一半没有可播放的视频资源」
 
 - APK：`hongguo-screen-v0.24.5.apk`，4,438,278 字节，versionCode `48`。

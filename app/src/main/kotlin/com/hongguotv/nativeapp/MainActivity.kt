@@ -3161,7 +3161,8 @@ class MainActivity : Activity() {
                 FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM),
             )
         }
-        playbackTitle.text = "${data.series.title}  ·  第 ${episodeIndex+1} 集"
+        playbackTitle.text =
+            "${data.series.title}  ·  第 ${episodeIndex+1} 集 / 共 ${data.episodes.size} 集"
         playbackText.text = preparingPlaybackText(recoveryDisplayActive, lastPlaybackFailure, false)
         progressBar.progress = 0
         progressBar.visibility = View.VISIBLE
@@ -3628,7 +3629,8 @@ class MainActivity : Activity() {
         prefetchAttemptAt = 0
         cancelRecovery()
         recovery.reset()
-        playbackTitle.text = "${data.series.title}  ·  第 ${episodeIndex+1} 集"
+        playbackTitle.text =
+            "${data.series.title}  ·  第 ${episodeIndex+1} 集 / 共 ${data.episodes.size} 集"
         if (panel && completed) {
             if (pendingEpisodeTarget == null) showPanel()
         } else {
