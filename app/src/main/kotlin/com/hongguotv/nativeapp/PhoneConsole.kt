@@ -212,7 +212,7 @@ internal class PhoneConsole(
                 val query = body.getString("query").trim()
                 val page = body.optInt("page", 1)
                 require(query.length in 1..80 && query.none { it.isISOControl() } && page in 1..100)
-                val result = current.repository.searchAll(query, page)
+                val result = current.repository.search(query, page, ContentType.SHORT)
                 return onMain(current) {
                     check(scope == control(JSONObject().put("action", "status")).getInt("scope"))
                     if (body.optBoolean("sync")) showSearch(query, page, result)

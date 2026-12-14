@@ -1397,7 +1397,7 @@ class MainActivity : Activity() {
                         when (requestTab) {
                             0 -> repository.home(requestPage, requestType)
                             2 -> repository.comicRanking(requestPage)
-                            else -> repository.searchAll(requestQuery, requestPage)
+                            else -> repository.search(requestQuery, requestPage, ContentType.SHORT)
                         }
                     result
                 },
@@ -1911,7 +1911,7 @@ class MainActivity : Activity() {
                         browser.append(emptyList(), false)
                     } else
                         work(
-                            { repository.searchAll(requestQuery, nextPage) },
+                            { repository.search(requestQuery, nextPage, ContentType.SHORT) },
                             { result ->
                                 if (continuousCatalog === browser) {
                                     val seen = catalog.mapTo(HashSet()) { it.id }

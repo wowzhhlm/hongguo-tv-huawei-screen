@@ -218,6 +218,13 @@ object PlaybackDeviceProfiles {
         }
     }
 
+    /** 仅供探针：按标签临时切换到指定画像，便于逐画像对照接口放行情况。 */
+    @Synchronized
+    internal fun selectForProbe(tag: String) {
+        val index = all.indexOfFirst { it.tag == tag }
+        if (index >= 0) cursor = index
+    }
+
     /** 仅供单测：重置进程内择优状态。 */
     @Synchronized
     internal fun resetForTest() {

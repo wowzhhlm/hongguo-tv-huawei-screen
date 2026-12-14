@@ -8,6 +8,18 @@ import java.io.IOException
 fun main(args: Array<String>) {
     val repository = if (args.contains("--http1")) ContentRepository(http = OkHttpClient.Builder()
         .protocols(listOf(okhttp3.Protocol.HTTP_1_1)).build()) else ContentRepository()
+    if (args.contains("--search-wire")) {
+        searchWireProbe(repository, args)
+        return
+    }
+    if (args.contains("--search-app")) {
+        searchAppProbe(repository, args)
+        return
+    }
+    if (args.contains("--suggest")) {
+        searchSuggestProbe(repository, args)
+        return
+    }
     if (args.contains("--verify-series")) {
         verifySeries(repository, args)
         return

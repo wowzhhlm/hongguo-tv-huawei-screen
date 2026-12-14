@@ -575,15 +575,10 @@ constructor(
     // 按内容类型执行关键词搜索；分页状态由对应的搜索实现维护。
     fun search(keyword: String, page: Int = 1, type: ContentType = ContentType.SHORT): CatalogPage {
         require(keyword.isNotBlank() && keyword.length <= 80 && page in 1..100)
-        // The website search does not constrain content type. Never use it for comics.
-        if (type == ContentType.COMIC) return appSearch(keyword, page, type)
-        try {
-            val result = appSearch(keyword, page, type)
-            if (result.items.isNotEmpty() || !result.hasMore) return result
-        } catch (e: Exception) {
-            if (e is SearchSessionExpiredException) throw e
-            /* Website fallback for short dramas only. */ }
-        return searchAll(keyword, page, type)
+        // 2026-12-14：官网 `/api/search/result` 已被站点 `sdk-glue` 风控接管，
+        // 无浏览器侧签名一律 `HTTP 444`，作为兜底只会把 444 当成最终错误抛给界面。
+        // 搜索统一走 App 的 `search/tab`（注册身份放行），不再回落到官网。
+        return appSearch(keyword, page, type)
     }
 
     /** Anonymous first-party website suggestions; pinyin matching is provided by the server. */
@@ -642,16 +637,92 @@ constructor(
         return CatalogPage(items, rows.length() > 0 && page < 100 && more)
     }
 
+    /** `search/tab` 取址形态诊断结果：只保留状态、字节数与首段文本，便于逐形态对照。 */
+    internal data class SearchWireResult(
+        val variant: String,
+        val status: Int,
+        val bytes: Int,
+        val code: Int?,
+        val snippet: String,
+        val body: String = "",
+    )
+
+    /**
+     * 逐形态探测搜索接口（`--search-wire`）。
+     *
+     * 2026-12-14：官网 `/api/search/result` 已被站点 `sdk-glue` 风控接管（无浏览器侧签名一律
+     * `HTTP 444`），因此搜索只能依赖 App 的 `search/tab`。该接口按设备放行：未注册身份回
+     * `200 + 0B`，故这里用注册身份 + 三种签名形态对照，确定可用组合。
+     */
+    internal fun searchWire(
+        keyword: String,
+        variant: String,
+        type: ContentType = ContentType.SHORT,
+        profileTag: String? = null,
+        tabType: Int? = null,
+    ): SearchWireResult {
+        val base = "https://api5-normal-sinfonlinea.fqnovel.com/reading/bookapi/search/tab/v"
+        val useProfile = variant.startsWith("profile")
+        if (useProfile && profileTag != null) PlaybackDeviceProfiles.selectForProbe(profileTag)
+        val profile = if (useProfile) playbackSession.profile(http) else null
+        val values = linkedMapOf<String, String>()
+        values.putAll(profile?.values ?: VendorConstants.device)
+        if (profile == null) {
+            for (k in listOf("version_code", "manifest_version_code", "update_version_code", "pv_player"))
+                values[k] = "72232"
+            values["version_name"] = "7.2.2.32"
+        }
+        values.putAll(
+            linkedMapOf(
+                "query" to keyword,
+                "count" to "20",
+                "offset" to "0",
+                "tab_type" to (tabType ?: type.searchTab).toString(),
+                "bookshelf_search_plan" to "4",
+                "use_correct" to "true",
+                "user_is_login" to "0",
+            )
+        )
+        val activeSigner =
+            when {
+                profile == null -> signer
+                variant.contains("v5only") -> Signer(clock, profile.values, mobileV5 = true)
+                else -> profile.signer(clock, values)
+            }
+        val signed =
+            if (variant.contains("v5")) activeSigner.signPlayback(base, values, null, clock())
+            else activeSigner.sign(base, values)
+        val builder = signedRequest(signed.url, signed)
+        if (variant.contains("cookie"))
+            profile?.cookie?.takeIf { it.isNotBlank() }?.let { builder.header("Cookie", it) }
+        if (variant.contains("ua"))
+            profile?.videoUa?.takeIf { it.isNotBlank() }?.let { builder.header("User-Agent", it) }
+        return RequestScope.execute(http.newCall(builder.build())) { response ->
+            val text = response.body?.string().orEmpty()
+            val code = runCatching { JSONObject(text).optInt("code") }.getOrNull()
+            SearchWireResult(
+                variant,
+                response.code,
+                text.toByteArray(Charsets.UTF_8).size,
+                code,
+                text.replace('\n', ' ').take(160),
+                text,
+            )
+        }
+    }
+
     private fun appSearch(keyword: String, page: Int, type: ContentType): CatalogPage {
-        val values = VendorConstants.device.toMutableMap()
-        for (k in
-            listOf(
-                "version_code",
-                "manifest_version_code",
-                "update_version_code",
-                "pv_player",
-            )) values[k] = "72232"
-        values["version_name"] = "7.2.2.32"
+        // 2026-12-14：`search/tab` 按设备放行。固定 vendor 身份只回 `200 + 0B`，
+        // 官网 `/api/search/result` 已被站点 sdk-glue 风控（`HTTP 444`），
+        // 因此搜索必须使用与播放同一份注册身份，并回传注册下发的 Cookie。
+        val profile =
+            try {
+                playbackSession.profile(http)
+            } catch (e: PlaybackDeviceRegistrationException) {
+                throw SearchUnavailableException("搜索服务暂时不可用：设备初始化失败，请稍后重试", e)
+            }
+        val values = linkedMapOf<String, String>()
+        values.putAll(profile.values)
         values.putAll(
             linkedMapOf(
                 "query" to keyword,
@@ -682,12 +753,38 @@ constructor(
                 ?.let { offset -> values["offset"] = offset.toString() }
         }
         val signed =
-            signer.sign(
+            profile.v5Signer(clock, profile.values).signPlayback(
                 "https://api5-normal-sinfonlinea.fqnovel.com/reading/bookapi/search/tab/v",
                 values,
+                now = clock(),
             )
-        val data = JSONObject(text(signed.url, signed))
-        if (data.optInt("code", -1) != 0) throw IOException("搜索接口暂不可用")
+        val headers =
+            LinkedHashMap(signed.headers).apply {
+                put("User-Agent", profile.videoUa)
+                if (profile.cookie.isNotBlank()) put("Cookie", profile.cookie)
+            }
+        val raw =
+            try {
+                text(signed.url, signed.copy(headers = headers))
+            } catch (e: ContentHttpException) {
+                // 平台风控会直接断连（444），不要把状态码原样抛给遥控界面。
+                throw SearchUnavailableException(
+                    if (e.statusCode == 444) "搜索服务暂时不可用，请稍后重试"
+                    else "搜索服务暂时不可用（HTTP ${e.statusCode}），请稍后重试",
+                    e,
+                )
+            }
+        if (raw.isBlank()) throw SearchUnavailableException("搜索服务返回空内容，请稍后重试")
+        val data =
+            try {
+                JSONObject(raw)
+            } catch (e: Exception) {
+                throw SearchUnavailableException("搜索服务返回了无法识别的内容，请稍后重试", e)
+            }
+        if (data.optInt("code", -1) != 0)
+            throw SearchUnavailableException(
+                "搜索服务暂不可用（错误码 ${data.optInt("code")}），请稍后重试"
+            )
         val tabs =
             data.optJSONArray("search_tabs")
                 ?: data.optJSONObject("data")?.optJSONArray("search_tabs")
@@ -735,7 +832,12 @@ constructor(
                 )
             while (searchCursors.size > 100) searchCursors.remove(searchCursors.keys.first())
         }
-        return CatalogPage(valid(list), tab.optBoolean("has_more", false) && page < 100)
+        // 服务端对无匹配词也会回一页推荐；沿用官网搜索的口径做关键词过滤与排序，
+        // 避免把「没搜到」显示成一批无关剧集。拼音查询由服务端召回中文标题，不过滤。
+        return CatalogPage(
+            valid(SearchPayload.prioritize(list, keyword)),
+            tab.optBoolean("has_more", false) && page < 100,
+        )
     }
 
     private val producerCredits = linkedMapOf<String, Producer>()

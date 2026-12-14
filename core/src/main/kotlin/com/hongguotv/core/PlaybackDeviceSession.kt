@@ -108,6 +108,17 @@ class PlaybackDeviceSession(
         @Synchronized
         fun recommendationSigner(clock: () -> Long, values: Map<String, String>): Signer =
             recommendationSigner ?: Signer(clock, values).also { recommendationSigner = it }
+
+        /**
+         * 搜索用 v5 签名器：2026-12-14 抓包确认官方搜索请求只带 `x-helios` + `x-medusa`
+         * （不含 `x-gorgon` / `x-khronos` / `x-argus` / `x-ladon`）。与播放共用同一注册身份，
+         * 且进程内缓存，保证 medusa 的 nonce 与启动时间稳定。
+         */
+        private var searchSigner: Signer? = null
+
+        @Synchronized
+        fun v5Signer(clock: () -> Long, values: Map<String, String>): Signer =
+            searchSigner ?: Signer(clock, values, mobileV5 = true).also { searchSigner = it }
     }
 
     private var cdid = UUID.randomUUID().toString()

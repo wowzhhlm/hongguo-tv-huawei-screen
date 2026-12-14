@@ -1307,21 +1307,22 @@ class ContentRepositoryTest {
         var requests = 0
         val repo = repository { request ->
             requests++
-            assertNotNull(request.header("x-gorgon"))
-            assertEquals(
-                VendorConstants.device["device_id"],
-                request.url.queryParameter("device_id"),
-            )
+            // 2026-12-14 起搜索使用注册身份 + v5 签名（只带 x-helios/x-medusa），
+            // 不再发送旧 x-gorgon，也不再使用固定 vendor 设备号。
+            assertNull(request.header("x-gorgon"))
+            assertNotNull(request.header("x-helios"))
+            assertNotNull(request.header("x-medusa"))
+            assertEquals("333", request.url.queryParameter("device_id"))
             assertEquals("19", request.url.queryParameter("tab_type"))
             assertEquals(if (requests == 1) "0" else "20", request.url.queryParameter("offset"))
-            assertEquals("修仙", request.url.queryParameter("query"))
+            assertEquals("测试", request.url.queryParameter("query"))
             JSONObject()
                 .put("code", 0)
                 .put("search_tabs", JSONArray().put(searchTab(11, "111")).put(searchTab(19, "999")))
                 .toString()
         }
-        repo.search("修仙", 1, ContentType.COMIC)
-        assertEquals(listOf("999"), repo.search("修仙", 2, ContentType.COMIC).items.map { it.id })
+        repo.search("测试", 1, ContentType.COMIC)
+        assertEquals(listOf("999"), repo.search("测试", 2, ContentType.COMIC).items.map { it.id })
     }
 
     @Test
@@ -1347,14 +1348,15 @@ class ContentRepositoryTest {
     }
 
     @Test
-    fun shortSearchKeepsWebsiteFallback() {
+    fun shortSearchDoesNotFallBackToWebsiteApi() {
+        // 官网 /api/search/result 已被站点 sdk-glue 风控（HTTP 444），
+        // 搜索失败必须暴露 App 通道的真实原因，不能再回落出 444。
         val paths = mutableListOf<String>()
         val repo = repository { request ->
             paths += request.url.encodedPath
-            if (paths.size == 1) throw IOException("offline")
-            """{"searchList":[{"series_id":"456","series_name":"测试短剧"}]}"""
+            throw IOException("offline")
         }
-        assertEquals("456", repo.search("短剧", 1, ContentType.SHORT).items.single().id)
-        assertEquals(2, paths.size)
+        assertThrows(IOException::class.java) { repo.search("短剧", 1, ContentType.SHORT) }
+        assertEquals(listOf("/reading/bookapi/search/tab/v"), paths)
     }
 }

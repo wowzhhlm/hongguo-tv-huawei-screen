@@ -70,6 +70,9 @@ class DramaDiscoveryScreenTest {
             return """{"suggest_list":[{"name":"大佬，你该出手了"}]}"""
         if (request.url.encodedPath == "/api/search/result")
             return """{"hasMore":false,"searchList":[{"series_id":"900","series_name":"大佬搜索结果剧"}]}"""
+        // 2026-12-14 起搜索走 App 的 `search/tab`（剧集 tab 29），官网接口仅留作对照。
+        if (request.url.encodedPath == "/reading/bookapi/search/tab/v")
+            return """{"code":0,"search_tabs":[{"tab_type":29,"data":[{"video_data":[{"series_id":"900","title":"大佬搜索结果剧"}]}],"has_more":false}]}"""
         val input = body(request)
         val offset = input.getInt("offset")
         val real =
@@ -144,7 +147,8 @@ class DramaDiscoveryScreenTest {
                                 .body(response(request).toResponseBody())
                                 .build()
                         }
-                        .build()
+                        .build(),
+                    playbackSession = PlaybackDeviceSession { DeviceRegister.Registered("333", "444") },
                 ),
             )
             set(activity, "foreground", true)

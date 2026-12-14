@@ -4,6 +4,24 @@
 
 ---
 
+## 更新：v0.24.7（2026-12-14）搜索改走 App 内容通道，修复「内容请求失败（HTTP 444）」
+
+- APK：`hongguo-screen-v0.24.7.apk`，4,440,602 字节，versionCode `50`。
+- 签名沿用 v1 + v2，证书 SHA-256 `6a205e7509e70d8ee534c39a82d95b7c675a1c2e92d0420629b7341ce2e4d6bc`，可直接覆盖安装，数据不丢。
+- SHA-256：`73b004954f5e4257f672eb1cf2e1432353cab28723da33132fae593515863db2`。
+
+改动：
+
+1. **搜索通道**：不再调用官网 `https://hongguoduanju.com/api/search/result`——该接口已被站点 `sdk-glue` 风控接管，任何原生请求一律 `HTTP 444`；搜索统一走 App 的 `reading/bookapi/search/tab/v`。
+2. **身份与签名**：`search/tab` 改用与播放同一份注册身份（`device_register` 下发的 `device_id` / `install_id` + Cookie）和 v5 签名（只发 `x-helios` / `x-medusa`）。仓库原来的固定 vendor 设备号只回 `200 + 0 字节`。
+3. **搜索 tab**：`tab_type` 由 `11`（综合，6 行混排）改为 `29`（剧集，一页 19–20 条，含封面/集数/热度）。
+4. **结果与文案**：服务端对无匹配词返回的推荐列表不再当作搜索结果；`444` 等风控断连转为「搜索服务暂时不可用，请稍后重试」。
+5. **验证**：`重生` / `修仙` / `都市` 各两页 20+20，`总裁` 5+6，`灵葫仙缘` 8+1；联想词 8 条；`:core:test` 432、`:app:testDebugUnitTest` 375 全通过。
+
+详见 [`RELEASE_0.24.7.md`](RELEASE_0.24.7.md)。
+
+---
+
 ## 更新：v0.24.6（2026-12-05）制作方资料改走主体资料接口，播放页选集改文字
 
 - APK：`hongguo-screen-v0.24.6.apk`，4,438,700 字节，versionCode `49`。
