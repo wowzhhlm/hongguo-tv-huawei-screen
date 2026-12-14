@@ -69,8 +69,21 @@ internal class TvSearchPanel(
         updateNavigation()
         return true
     }
-    fun resultTitle(query: String) { resultHeading.text = "搜索 · $query" }
+    /** 结果标题必须同时给出本轮搜索的终态，避免界面停在「加载中」却无提示。 */
+    fun resultTitle(query: String, status: String = "") {
+        resultHeading.text = "搜索 · $query"
+        resultStatus.text = status
+        resultStatus.visibility = if (status.isEmpty()) android.view.View.GONE else android.view.View.VISIBLE
+    }
     private val resultHeading = label("搜索结果", 24f).apply { setTextColor(TvStyle.text); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+    private val resultStatus =
+        label("", 15f).apply {
+            id = View.generateViewId()
+            setTextColor(TvStyle.muted)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            visibility = android.view.View.GONE
+        }
     fun resultBackEntry(): View = backButton
     val results = LinearLayout(context).apply { orientation = VERTICAL }
     private val keys = mutableListOf<TextView>()
@@ -152,6 +165,8 @@ internal class TvSearchPanel(
         val resultHeader = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 0, 0, dp(12)) }
         resultHeader.addView(backButton, LayoutParams(-2, dp(46)).apply { rightMargin = dp(20) })
         resultHeader.addView(resultHeading, LayoutParams(0, -2, 1f))
+        resultStatus.maxWidth = dp(240)
+        resultHeader.addView(resultStatus, LayoutParams(-2, -2).apply { leftMargin = dp(16) })
         resultStage.addView(resultHeader)
         resultStage.addView(results, LayoutParams(-1, 0, 1f))
         val compact = resources.configuration.screenWidthDp < 800

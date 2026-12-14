@@ -101,6 +101,30 @@ class TvSearchPanelTest {
         } finally { panel.suggestions.close(); controller.pause().stop().destroy() }
     }
 
+    @Test
+    fun resultHeadingReportsSearchOutcomeInsteadOfStayingSilent() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val panel =
+            TvSearchPanel(activity, "重生", emptyList(), TextView(activity).apply { id = View.generateViewId() },
+                { emptyList() }, {})
+        try {
+            activity.setContentView(panel)
+            panel.resultTitle("重生", "找到 12 部")
+            val heading = texts(panel).first { it.text == "搜索 · 重生" }
+            val status = texts(panel).first { it.text == "找到 12 部" }
+            assertEquals(View.VISIBLE, status.visibility)
+            assertTrue(heading.parent === status.parent)
+            panel.resultTitle("重生", "未找到相关剧集")
+            assertEquals("未找到相关剧集", texts(panel).first { it.id == status.id }.text.toString())
+            panel.resultTitle("重生")
+            assertEquals(View.GONE, texts(panel).first { it.id == status.id }.visibility)
+        } finally {
+            panel.suggestions.close()
+            controller.pause().stop().destroy()
+        }
+    }
+
     private fun texts(view: View): List<TextView> =
         (if (view is TextView) listOf(view) else emptyList()) +
             if (view is ViewGroup) (0 until view.childCount).flatMap { texts(view.getChildAt(it)) }

@@ -914,8 +914,13 @@ class MainActivity : Activity() {
         parent.addView(text(label, 17f, muted).apply { setPadding(0, dp(28), 0, dp(18)) })
     }
 
-    private fun error(parent: LinearLayout, problem: Throwable, retry: () -> Unit) {
-        message(parent, "暂时无法加载，请检查网络后重试。")
+    private fun error(
+        parent: LinearLayout,
+        problem: Throwable,
+        label: String = "暂时无法加载，请检查网络后重试。",
+        retry: () -> Unit,
+    ) {
+        message(parent, label)
         val detail =
             if (problem is java.net.UnknownHostException) "无法连接内容网站"
             else if (problem is java.net.SocketTimeoutException) "连接超时"
@@ -1402,8 +1407,15 @@ class MainActivity : Activity() {
                     result
                 },
                 { result ->
+                    // 搜索结果与当前关键词必须同源；迟到的旧词不得覆盖新词或清掉状态。
+                    if (requestTab == 7 && (requestQuery != query || requestPage != page)) return@work
                     if (requestTab == 0 && requestPage == 1 && collection == null)
                         library.cacheHome(requestType, result.items, result.hasMore)
+                    if (requestTab == 7 && collection == null)
+                        tvSearchPanel?.resultTitle(
+                            requestQuery,
+                            if (result.items.isEmpty()) "未找到相关剧集" else "找到 ${result.items.size} 部",
+                        )
                     run {
                         catalog = result.items
                         hasMore = result.hasMore
@@ -1428,6 +1440,9 @@ class MainActivity : Activity() {
                     }
                 },
                 { problem ->
+                    if (requestTab == 7 && (requestQuery != query || requestPage != page)) return@work
+                    if (requestTab == 7 && collection == null)
+                        tvSearchPanel?.resultTitle(requestQuery, "搜索失败，请重试")
                     if (requestTab == 0 && requestPage == 1 && collection == null) {
                         homeScreen?.showStatus(if (catalog.isEmpty()) "热门暂时无法加载，请稍后重新进入推荐" else "")
                         return@work
@@ -1444,7 +1459,11 @@ class MainActivity : Activity() {
                     } else {
                         body.removeAllViews()
                         addCollectionHeader(body)
-                        error(body, problem) { showCatalog(true) }
+                        error(
+                            body,
+                            problem,
+                            if (requestTab == 7) "搜索失败，请检查网络后重试。" else "暂时无法加载，请检查网络后重试。",
+                        ) { showCatalog(true) }
                         searchSuggestions?.updateNavigation()
                         if (focusType) typeButtons[hotContentType]?.requestFocus()
                         else if (resumeCards.isNotEmpty()) resumeCards.first().requestFocus()
@@ -1919,13 +1938,15 @@ class MainActivity : Activity() {
                                     page = nextPage
                                     hasMore = result.hasMore && page < 100
                                     browser.append(result.items, hasMore)
-                                    if (tvSearchPanel?.showingResults == true && catalog.size < 12 && hasMore && page < 5)
+                                    tvSearchPanel?.resultTitle(requestQuery, "已加载 ${catalog.size} 部")
+                                    if (tvSearchPanel?.showingResults == true && catalog.isNotEmpty() && catalog.size < 12 && hasMore && page < 5)
                                         browser.post { if (continuousCatalog === browser) browser.requestMore(false) }
                                 }
                             },
                             { problem ->
                                 if (continuousCatalog === browser) {
                                     browser.fail(problem)
+                                    tvSearchPanel?.resultTitle(requestQuery, "加载失败，请重试")
                                     if (problem is SearchSessionExpiredException)
                                         tvTools.confirm(
                                             "搜索结果已过期",
@@ -1950,7 +1971,7 @@ class MainActivity : Activity() {
                         ?: ContinuousCatalogView.Position(id, 0)
                 }
         browser.show(catalog, hasMore && page < 100, position)
-        if (tvSearchPanel?.showingResults == true && catalog.size < 12 && hasMore && page < 5)
+        if (tvSearchPanel?.showingResults == true && catalog.isNotEmpty() && catalog.size < 12 && hasMore && page < 5)
             browser.post { if (continuousCatalog === browser) browser.requestMore(false) }
         nav.forEach { it.nextFocusDownId = searchInput?.id ?: upper.id }
         searchInput?.nextFocusDownId = browser.grid.id

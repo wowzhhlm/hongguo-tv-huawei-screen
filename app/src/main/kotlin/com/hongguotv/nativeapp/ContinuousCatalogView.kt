@@ -39,6 +39,13 @@ internal class ContinuousCatalogView(
     private var restorePosition: Position? = null
     private var remoteNavigation = false
     private var sideEntry: View? = null
+    // 加载回调可能因页面代次变化被丢弃；超时兜底保证界面不会永远停在「正在加载」。
+    private val busyWatchdog =
+        object : Runnable {
+            override fun run() {
+                if (!closed && busy) fail(java.net.SocketTimeoutException("搜索加载超时"))
+            }
+        }
 
     fun setSideEntry(view: View?) {
         sideEntry = view
@@ -241,7 +248,9 @@ internal class ContinuousCatalogView(
     private fun paintStatus() {
         status.text =
             when {
-                entries.isEmpty() && !available -> "暂无结果，可切换分类或搜索词"
+                entries.isEmpty() && busy -> "正在搜索…"
+                entries.isEmpty() && failed -> "搜索失败$failureReason，请点「重试加载」重试"
+                entries.isEmpty() -> "未找到与当前关键词匹配的剧集，可换个关键词或点「加载更多」继续查找"
                 busy -> "已加载 ${entries.size} 部 · 正在加载…"
                 failed -> "加载失败$failureReason，已保留列表 · 按「重试加载」重试"
                 available -> "已加载 ${entries.size} 部 · 向下浏览继续加载"
@@ -296,6 +305,7 @@ internal class ContinuousCatalogView(
         entries.addAll(items.distinctBy { it.id })
         available = hasMore
         busy = false
+        removeCallbacks(busyWatchdog)
         failed = false
         restorePosition = position
         cards.notifyDataSetChanged()
@@ -328,6 +338,8 @@ internal class ContinuousCatalogView(
         navigating = false
         enterAdded = manual && next.hasFocus()
         paintStatus()
+        removeCallbacks(busyWatchdog)
+        postDelayed(busyWatchdog, 60000)
         load()
     }
 
@@ -338,6 +350,7 @@ internal class ContinuousCatalogView(
         entries.addAll(items.filter { seen.add(it.id) })
         available = hasMore
         busy = false
+        removeCallbacks(busyWatchdog)
         failed = false
         navigating = false
         val focusAdded = enterAdded && next.hasFocus()
@@ -364,6 +377,7 @@ internal class ContinuousCatalogView(
                 else -> "（响应异常）"
             }
         busy = false
+        removeCallbacks(busyWatchdog)
         failed = true
         navigating = false
         enterAdded = false
@@ -376,6 +390,7 @@ internal class ContinuousCatalogView(
 
     fun close() {
         closed = true
+        removeCallbacks(busyWatchdog)
         navigating = false
         grid.onItemSelectedListener = null
         grid.setOnScrollListener(null)

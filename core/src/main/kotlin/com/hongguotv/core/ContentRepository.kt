@@ -774,70 +774,15 @@ constructor(
                     e,
                 )
             }
-        if (raw.isBlank()) throw SearchUnavailableException("搜索服务返回空内容，请稍后重试")
-        val data =
-            try {
-                JSONObject(raw)
-            } catch (e: Exception) {
-                throw SearchUnavailableException("搜索服务返回了无法识别的内容，请稍后重试", e)
-            }
-        if (data.optInt("code", -1) != 0)
-            throw SearchUnavailableException(
-                "搜索服务暂不可用（错误码 ${data.optInt("code")}），请稍后重试"
-            )
-        val tabs =
-            data.optJSONArray("search_tabs")
-                ?: data.optJSONObject("data")?.optJSONArray("search_tabs")
-                ?: throw IOException("搜索格式异常")
-        val tab =
-            tabs.objects().firstOrNull { it.optInt("tab_type") == type.searchTab }
-                ?: throw IOException("${type.label}搜索暂不可用")
-        val list = mutableListOf<Series>()
-        for (cell in (tab.optJSONArray("data") ?: JSONArray()).objects()) {
-            val cells = mutableListOf(cell)
-            runCatching { JSONObject(cell.str("lynx_data")).optJSONArray("cell_data")?.objects() }
-                .getOrNull()
-                ?.let { cells.addAll(it) }
-            for (row in cells) {
-                val video = row.optJSONArray("video_data")?.objects()?.firstOrNull() ?: continue
-                val id =
-                    video.str("series_id").ifEmpty {
-                        row.str("book_id").ifEmpty { row.str("search_result_id") }
-                    }
-                val title =
-                    row.optJSONObject("search_high_light")
-                        ?.optJSONObject("title")
-                        ?.str("text")
-                        .orEmpty()
-                        .ifEmpty { video.str("title").ifEmpty { row.str("cell_name") } }
-                val count = video.optInt("episode_cnt")
-                list +=
-                    Series(
-                        id,
-                        title,
-                        cleanUrl(video.str("cover").ifEmpty { video.str("cover_url") }),
-                        video.str("video_desc"),
-                        if (count > 0) "全 $count 集" else video.str("rec_text"),
-                        video.str("sub_title"),
-                    )
-            }
-        }
+        // 与官网搜索共用同一解析器：高亮标题去标签、id 校验、has_more 多形态、
+        // 以及无匹配词时的关键词过滤都只有一份口径，避免「有些词搜出来是空的」。
+        val parsed = SearchPayload.parse(raw, type, keyword)
         synchronized(searchCursors) {
             searchCursors[Triple(type, keyword, page)] =
-                SearchCursor(
-                    tab.str("search_id"),
-                    tab.str("passback"),
-                    tab.str("next_offset").toIntOrNull(),
-                    clock(),
-                )
+                SearchCursor(parsed.searchId, parsed.passback, parsed.nextOffset, clock())
             while (searchCursors.size > 100) searchCursors.remove(searchCursors.keys.first())
         }
-        // 服务端对无匹配词也会回一页推荐；沿用官网搜索的口径做关键词过滤与排序，
-        // 避免把「没搜到」显示成一批无关剧集。拼音查询由服务端召回中文标题，不过滤。
-        return CatalogPage(
-            valid(SearchPayload.prioritize(list, keyword)),
-            tab.optBoolean("has_more", false) && page < 100,
-        )
+        return CatalogPage(parsed.items, parsed.hasMore && page < 100)
     }
 
     private val producerCredits = linkedMapOf<String, Producer>()

@@ -1348,6 +1348,16 @@ class ContentRepositoryTest {
     }
 
     @Test
+    fun appSearchCleansHighlightMarkupBeforeMatchingKeyword() {
+        val repo = repository {
+            """{"code":0,"search_tabs":[{"tab_type":29,"data":[{"video_data":[{"series_id":"456","title":"<em>重生</em>之门","episode_cnt":12}]}],"has_more":false}]}"""
+        }
+        val page = repo.search("重生之门", 1, ContentType.SHORT)
+        assertEquals("重生之门", page.items.single().title)
+        assertFalse(page.hasMore)
+    }
+
+    @Test
     fun shortSearchDoesNotFallBackToWebsiteApi() {
         // 官网 /api/search/result 已被站点 sdk-glue 风控（HTTP 444），
         // 搜索失败必须暴露 App 通道的真实原因，不能再回落出 444。

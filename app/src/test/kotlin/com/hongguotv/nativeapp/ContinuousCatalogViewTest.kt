@@ -3,6 +3,7 @@ package com.hongguotv.nativeapp
 import android.app.Activity
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.hongguotv.core.Series
@@ -348,4 +349,36 @@ class ContinuousCatalogViewTest {
             controller.pause().stop().destroy()
         }
     }
+
+    @Test
+    fun emptySearchExplainsNoMatchAndStalledLoadExpiresIntoFailure() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val upper = TextView(activity).apply { id = View.generateViewId() }
+        var calls = 0
+        val browser =
+            ContinuousCatalogView(activity, 3, upper,
+                { item, _ -> TextView(activity).apply { text = item.title } },
+                {}, {}, { _, _ -> }, { calls++ })
+        try {
+            activity.setContentView(browser)
+            browser.useRemoteNavigation()
+            browser.show(emptyList(), true)
+            assertTrue(texts(browser).any { it.text.contains("未找到与当前关键词匹配的剧集") })
+            browser.requestMore(false)
+            assertEquals(1, calls)
+            assertTrue(texts(browser).any { it.text == "正在搜索…" })
+            // 页面代次变化会丢弃加载回调；60 秒兜底必须把界面带出「正在加载」。
+            ShadowLooper.idleMainLooper(61_000L)
+            assertTrue(texts(browser).any { it.text.contains("搜索失败（连接超时）") })
+        } finally {
+            browser.close()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    private fun texts(view: View): List<TextView> =
+        (if (view is TextView) listOf(view) else emptyList()) +
+            if (view is ViewGroup) (0 until view.childCount).flatMap { texts(view.getChildAt(it)) }
+            else emptyList()
 }
