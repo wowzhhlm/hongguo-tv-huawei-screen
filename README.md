@@ -4,6 +4,23 @@
 
 ---
 
+## 更新：v0.24.10（2026-12-15）修复智慧屏「播放源暂无数据」：旧导入设备身份已失效
+
+- APK：`hongguo-screen-v0.24.10.apk`，4,441,620 字节，versionCode `53`。
+- 签名沿用 v1 + v2，证书 SHA-256 `6a205e7509e70d8ee534c39a82d95b7c675a1c2e92d0420629b7341ce2e4d6bc`，可直接覆盖安装，数据不丢。
+- SHA-256：`ad0b88cff2a138a2a907655a69786a676e8412ac56dda13e1f228a9017f62151`。
+
+改动：
+
+1. 移除启动时写入的桌面端固定导入身份（v0.23.0 起启用，2026-11-26 注册）。该身份的 `video_model` / `video_tab` / `default/v1` 现已全部返回 `HTTP 200/0B`，且 `imported=true` 让备用设备轮换与重新注册失效。
+2. 恢复匿名注册新设备；实测新身份 `video_tab` 可取 1080P bytevc1、`HTTP 206`、keyed 可播。
+3. 探针新增 `--imported-identity`、`--profile-tag <tag>` 供回归对照。
+4. 验证：`:core:test` 433/433、`:app:testDebugUnitTest` 377/377 全通过；智慧屏覆盖安装后 logcat 出现 `Playback ready episode=1`、`Playback first frame`、`Video frame offset`，不再出现「播放源暂无数据」。
+
+详见 [`RELEASE_0.24.10.md`](RELEASE_0.24.10.md)。
+
+---
+
 ## 更新：v0.24.9（2026-12-15）修复「播放源暂无数据 / 播放信息接口返回空响应」
 
 - APK：`hongguo-screen-v0.24.9.apk`，4,441,925 字节，versionCode `52`。

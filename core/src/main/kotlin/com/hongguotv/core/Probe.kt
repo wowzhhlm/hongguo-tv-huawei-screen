@@ -7,7 +7,15 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.io.IOException
 
 fun main(args: Array<String>) {
-    val repository = if (args.contains("--http1")) ContentRepository(http = OkHttpClient.Builder()
+    // 诊断开关：--imported-identity 复现「安装旧桌面导入身份」的共享会话；
+    // --profile-tag <tag> 固定画像跑对照组。
+    val sharedImported = args.contains("--imported-identity")
+    if (sharedImported) DesktopDeviceIdentity.install()
+    args.indexOf("--profile-tag").takeIf { it >= 0 }?.let { at ->
+        args.getOrNull(at + 1)?.let { PlaybackDeviceProfiles.selectForProbe(it) }
+    }
+    val repository = if (sharedImported) ContentRepository(playbackSession = PlaybackDeviceSession.shared)
+    else if (args.contains("--http1")) ContentRepository(http = OkHttpClient.Builder()
         .protocols(listOf(okhttp3.Protocol.HTTP_1_1)).build()) else ContentRepository()
     if (args.contains("--search-wire")) {
         searchWireProbe(repository, args)

@@ -636,10 +636,10 @@ class MainActivity : Activity() {
             }
         }
         PlaybackDeviceProfiles.restoreFromStore()
-        // v0.23.0：导入桌面端已养熟的设备身份，跳过匿名注册。诊断显示新注册设备
-        // 取播放模型一律 200/0B，而桌面端长期复用的这份身份仍可出播放地址。
-        // 共享会话在字段初始化时就被 repository 引用，必须在任何取址前安装。
-        DesktopDeviceIdentity.install()
+        // v0.24.10：不再安装桌面端导入的固定设备身份（v0.23.0 起启用，2026-11-26 注册）。
+        // 2026-12-15 实网复测：该身份的 video_model / video_tab / default/v1 全部 HTTP 200/0B，
+        // 而同一时刻匿名注册的新设备 video_tab 可正常取址（1080P bytevc1、HTTP 206）。
+        // 固定身份还会让 streamLadderWithBackup 的轮换与重新注册全部失效，因此交回匿名注册。
         window.decorView.systemUiVisibility =
             View.SYSTEM_UI_FLAG_FULLSCREEN or
                 View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
