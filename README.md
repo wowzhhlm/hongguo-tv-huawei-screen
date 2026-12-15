@@ -4,6 +4,23 @@
 
 ---
 
+## 更新：v0.24.14（2026-12-16）回退预加载与解码器预暖，修复换集黑屏/闪屏与 VVC 误报
+
+- APK：`hongguo-screen-v0.24.14.apk`，4,441,933 字节，versionCode `57`。
+- 签名沿用 v1 + v2，证书 SHA-256 `6a205e7509e70d8ee534c39a82d95b7c675a1c2e92d0420629b7341ce2e4d6bc`，可直接覆盖安装，数据不丢。
+- SHA-256：`805aa05beeb8fdcf9d1abe080003ba123741bcf31fae6d28ece79d66408d2cba`。
+
+改动：
+
+1. 移除 v0.24.12 的 `ExoPlayer.PreloadConfiguration` 队列样本预加载与 `PrefetchPolicy.NEXT_EPISODE_PRELOAD_MS`。
+2. 移除 v0.24.13 的 `experimentalSetEnableMediaCodecVideoRendererPrewarming(true)` 解码器预暖。
+3. 播放行为回到 v0.24.11：保留切后台恢复续播修复，不再在切集前额外占用解码器实例、不再提前初始化下一集解码器。
+4. 删除对应 2 条单元测试；`:core:test` 433/433、`:app:testDebugUnitTest` 378/378 全通过。
+
+详见 [`RELEASE_0.24.14.md`](RELEASE_0.24.14.md)。
+
+---
+
 ## 更新：v0.24.13（2026-12-16）换集优化：备用渲染器预暖下一集解码器
 
 - APK：`hongguo-screen-v0.24.13.apk`，4,442,475 字节，versionCode `56`。

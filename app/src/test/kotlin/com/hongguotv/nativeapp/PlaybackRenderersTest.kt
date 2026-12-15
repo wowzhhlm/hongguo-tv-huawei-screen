@@ -2,11 +2,9 @@ package com.hongguotv.nativeapp
 
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
 
 @androidx.media3.common.util.UnstableApi
 @RunWith(RobolectricTestRunner::class)
@@ -23,12 +21,5 @@ class PlaybackRenderersTest {
                 else DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
             assertEquals(expected, audioExtensionRendererMode(sdk, true))
         }
-    }
-    @Test fun videoRendererEnablesCodecPrewarming() {
-        val factory = playbackRenderers(RuntimeEnvironment.getApplication())
-        val field = DefaultRenderersFactory::class.java
-            .getDeclaredField("enableMediaCodecVideoRendererPrewarming")
-        field.isAccessible = true
-        assertTrue(field.getBoolean(factory))
     }
 }

@@ -119,13 +119,6 @@ class LowEndPlaybackTest {
     }
 
     @Test
-    fun queuedNextEpisodePreloadFitsInsideWarmupWindow() {
-        assertEquals(12_000L, PrefetchPolicy.NEXT_EPISODE_PRELOAD_MS)
-        assertTrue(PrefetchPolicy.NEXT_EPISODE_PRELOAD_MS >= 10_000L)
-        assertTrue(PrefetchPolicy.NEXT_EPISODE_PRELOAD_MS <= 30_000L)
-    }
-
-    @Test
     fun expiredPrefetchCanBeReplacedAfterLongPauseWithoutReturningOldResource() {
         var now = 0L
         class Resource : Closeable {

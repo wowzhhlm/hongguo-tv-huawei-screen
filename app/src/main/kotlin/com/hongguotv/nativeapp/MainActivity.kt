@@ -3831,13 +3831,6 @@ class MainActivity : Activity() {
                 val renderers =
                     playbackRenderers(this)
                 ExoPlayer.Builder(this, renderers).setLoadControl(load).build().also {
-                    // 1.8 默认关闭队列预加载；开启后下一集在切集前完成选轨与样本缓冲，
-                    // 避免切集瞬间从零建 MediaPeriod 造成停顿。
-                    it.setPreloadConfiguration(
-                        ExoPlayer.PreloadConfiguration(
-                            TimeUnit.MILLISECONDS.toMicros(PrefetchPolicy.NEXT_EPISODE_PRELOAD_MS)
-                        )
-                    )
                     player = it
                     it.addListener(bufferingIndicator)
                     playerView?.player = it

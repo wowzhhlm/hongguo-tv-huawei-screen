@@ -13,9 +13,6 @@ import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 internal fun playbackRenderers(context: Context): DefaultRenderersFactory =
     (if (Build.VERSION.SDK_INT <= 22) LegacyPlaybackRenderers(context) else DefaultRenderersFactory(context))
         .setEnableDecoderFallback(true)
-        // 队列下一集预加载就绪后，用备用视频渲染器提前初始化下一集格式的解码器，
-        // 换集时直接切换到已预暖的渲染器，避免切换点现场建解码器造成停顿。
-        .experimentalSetEnableMediaCodecVideoRendererPrewarming(true)
         // When video falls behind the audio clock, shed disposable frames before codec work.
         .experimentalSetLateThresholdToDropDecoderInputUs(50_000)
         .setExtensionRendererMode(
