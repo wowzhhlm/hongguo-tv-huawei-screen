@@ -63,6 +63,7 @@ internal object VideoTabLink {
         userAgent: String,
         cookie: String = "",
         host: String = HOST,
+        deviceToken: String = "",
     ): Request {
         val parameters = query(values, videoId)
         val signed = Signer(clock = { now }, device = parameters, mobileV5 = true)
@@ -73,6 +74,8 @@ internal object VideoTabLink {
         builder.header("User-Agent", userAgent)
         builder.header("Accept-Language", "zh-CN,zh;q=0.9")
         if (cookie.isNotBlank()) builder.header("Cookie", cookie)
+        // 注册响应下发的设备令牌；抓包中播放请求均带 x-tt-token。
+        if (deviceToken.isNotBlank()) builder.header("x-tt-token", deviceToken)
         return builder.get().build()
     }
 

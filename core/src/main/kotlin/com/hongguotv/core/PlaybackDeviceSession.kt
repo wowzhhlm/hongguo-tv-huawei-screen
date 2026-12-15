@@ -246,11 +246,14 @@ class PlaybackDeviceSession(
         val source = profileSource()
         return Profile(
             source.values() +
-                mapOf(
-                    "device_id" to device.deviceId,
-                    "iid" to device.installId,
-                    "cdid" to cdid,
-                ),
+                buildMap {
+                    put("device_id", device.deviceId)
+                    put("iid", device.installId)
+                    put("cdid", cdid)
+                    // 2026-12-15：注册响应下发的 klink_egdi 是设备身份的一部分，后续请求必须回传；
+                    // 画像里写死的旧值属于别的设备，不能覆盖注册下发的新值。
+                    if (device.klinkEgdi.isNotBlank()) put("klink_egdi", device.klinkEgdi)
+                },
             device.cookies
                 .filterKeys {
                     it in setOf("install_id", "ttreq", "store-region", "store-region-src")
@@ -260,6 +263,8 @@ class PlaybackDeviceSession(
             profileTag = source.tag,
             videoUa = source.videoUa,
             playerUa = source.playerUa,
+            // 注册响应下发的 device_token 必须随播放请求回传（旧实现丢弃了它，所有请求 token 为空）。
+            deviceToken = device.deviceToken,
         )
     }
 }

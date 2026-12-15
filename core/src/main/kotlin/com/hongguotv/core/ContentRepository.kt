@@ -1193,6 +1193,7 @@ constructor(
                 val rows = try {
                     val request = VideoTabLink.request(
                         id, profile.values, clock(), profile.videoUa, profile.cookie,
+                        deviceToken = profile.deviceToken,
                     )
                     val text = fetchPlaybackModel(
                         request.newBuilder(), transport, trace, PlaybackRequestTrace.Stage.GET,
@@ -1255,6 +1256,7 @@ constructor(
                     val retryRows = runCatching {
                         val request = VideoTabLink.request(
                             id, profile.values, clock(), profile.videoUa, profile.cookie, alternateHost,
+                            deviceToken = profile.deviceToken,
                         )
                         VideoTabLink.parse(
                             fetchPlaybackModel(
@@ -1379,7 +1381,10 @@ constructor(
     ): StreamLadder {
         RequestScope.ensureActive()
         val active = profile ?: playbackSession.existing() ?: playbackSession.profile(http)
-        val request = VideoTabLink.request(id, active.values, clock(), active.videoUa, active.cookie)
+        val request = VideoTabLink.request(
+            id, active.values, clock(), active.videoUa, active.cookie,
+            deviceToken = active.deviceToken,
+        )
         val transport = http.newBuilder().cookieJar(CookieJar.NO_COOKIES).build()
         val text = RequestScope.execute(transport.newCall(request)) { response ->
             if (!response.isSuccessful) throw ContentHttpException(response.code)

@@ -35,11 +35,12 @@ internal object DesktopLinkV6 {
 
     /** 2026-12-03 抓包 query 的完整键集合，顺序即签名拼接顺序。 */
     private val CAPTURED_KEYS = listOf(
-        "need_personal_recommend", "compliance_status", "klink_egdi", "device_type", "channel",
-        "device_model", "resolution", "density_dpi", "cdid", "rom_version", "app_name",
-        "app_version", "os_version", "language", "version_code", "version_name", "iid",
-        "os_api", "os", "aid", "update_version_code", "device_id", "device_platform",
-        "package", "display_name", "ssmix", "device_brand", "dragon_device_type", "oaid",
+        "need_personal_recommend", "compliance_status", "cdid", "klink_egdi", "os_version",
+        "app_name", "channel", "os_api", "aid", "device_platform", "language",
+        "update_version_code", "device_id", "density_dpi", "device_type", "ssmix",
+        "version_name", "resolution", "app_version", "iid", "os", "device_brand",
+        "display_name", "version_code", "device_model", "rom_version", "package",
+        "dragon_device_type", "oaid",
     )
 
     /** 单集请求体，字段顺序与抓包一致（签名只覆盖 query 与 body 字节，顺序必须稳定）。 */
@@ -82,7 +83,8 @@ internal object DesktopLinkV6 {
                 .encodeToString(ByteArray(18).also(java.security.SecureRandom()::nextBytes)),
             mobileV5 = androidV5,
             desktopV6 = !androidV5,
-        ).signPlayback("https://$HOST$path", protocol, body, now = now)
+        ).signPlayback("https://$HOST$path", protocol, body, now = now,
+            includeTicket = androidV5)
 
         val builder = Request.Builder().url(signed.url)
         signed.headers.forEach { (key, value) -> builder.header(key, value) }

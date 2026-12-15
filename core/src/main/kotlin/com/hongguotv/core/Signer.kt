@@ -541,11 +541,14 @@ internal class Signer(
         values: Map<String, String>,
         body: ByteArray? = null,
         now: Long = clock(),
+        /** 2026-12-15 抓包：openHarmony 播放请求的 query 不含 `_rticket`/`ts`，按原样签名。 */
+        includeTicket: Boolean = true,
     ): Request {
-        val ts = (now / 1000).toInt()
+        val baseTs = (now / 1000).toInt()
         for (offset in 0..1023) {
             val ticket = now + offset
-            val query = encode(values + ("_rticket" to ticket.toString()))
+            val ts = if (includeTicket) baseTs else baseTs + offset
+            val query = encode(if (includeTicket) values + ("_rticket" to ticket.toString()) else values)
             if (branch(query, body, ts) != 0) continue
             val url = "$base?$query"
             val headers = linkedMapOf(

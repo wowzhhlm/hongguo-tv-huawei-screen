@@ -47,7 +47,10 @@ internal object MobilePlayback {
             "os_version" to (device["os_version"] ?: "12"),
             "update_version_code" to (device["update_version_code"] ?: "74332"),
             "iid" to device.getValue("iid"), "cdid" to device.getValue("cdid"),
-            "device_id" to device.getValue("device_id"))
+            "device_id" to device.getValue("device_id")).apply {
+                // 注册响应下发的 klink_egdi 必须随请求回传（2026-12-15 抓包每条请求都带）。
+                device["klink_egdi"]?.takeIf { it.isNotBlank() }?.let { put("klink_egdi", it) }
+            }
 
     /** The player GET also requires v5, including MD5(empty) rather than a zero body digest.
      * Wire profile verified against hongguo-drama 92df757 and hongguo-tv 9e7386f.
@@ -83,9 +86,8 @@ internal object MobilePlayback {
                 // 注册身份下发的 Cookie 与 UA 一样不参与签名，可安全补齐。
                 // 历史实现只发签名头，缺 Cookie 会被上游判为不完整官方形态而静默 200/0B。
                 if (!cookie.isNullOrBlank()) header("Cookie", cookie)
-                // device_token 头名未在桌面端二进制证实（那里只有 json:"device_token" 字段，
-                // 真实鉴权头是 x-tt-token / auth:mf）；未知头上游会忽略，仅作保险发送。
-                if (!deviceToken.isNullOrBlank()) header("device_token", deviceToken)
+                // 设备令牌头以抓包为准：`x-tt-token`（旧实现发 `device_token`，客户端不认）。
+                if (!deviceToken.isNullOrBlank()) header("x-tt-token", deviceToken)
             }
     }
 
@@ -140,7 +142,7 @@ internal object MobilePlayback {
         // User-Agent 不参与签名计算；覆盖为注册画像的 UA 保持与 query/注册身份自洽。
         if (userAgent != null) request.header("User-Agent", userAgent)
         if (!cookie.isNullOrBlank()) request.header("Cookie", cookie)
-        if (!deviceToken.isNullOrBlank()) request.header("device_token", deviceToken)
+        if (!deviceToken.isNullOrBlank()) request.header("x-tt-token", deviceToken)
         RequestScope.ensureActive()
         request.post(bytes.toRequestBody("application/json; charset=utf-8".toMediaType()))
         val transport = http.newBuilder().cookieJar(CookieJar.NO_COOKIES).build()
@@ -207,7 +209,7 @@ internal object MobilePlayback {
         // User-Agent 不参与签名计算；签名器给的是占位机型，覆盖为注册画像的 UA 保持自洽。
         if (userAgent != null) request.header("User-Agent", userAgent)
         if (!cookie.isNullOrBlank()) request.header("Cookie", cookie)
-        if (!deviceToken.isNullOrBlank()) request.header("device_token", deviceToken)
+        if (!deviceToken.isNullOrBlank()) request.header("x-tt-token", deviceToken)
         RequestScope.ensureActive()
         request.post(bytes.toRequestBody("application/json; charset=utf-8".toMediaType()))
         val transport = http.newBuilder().cookieJar(CookieJar.NO_COOKIES).build()

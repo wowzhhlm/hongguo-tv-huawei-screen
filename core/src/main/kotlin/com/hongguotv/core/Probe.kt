@@ -3,6 +3,7 @@ package com.hongguotv.core
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.OkHttpClient
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.io.IOException
 
 fun main(args: Array<String>) {
@@ -70,6 +71,10 @@ fun main(args: Array<String>) {
     }
     if (args.contains("--play-matrix")) {
         playMatrix(args)
+        return
+    }
+    if (args.contains("--model-probe")) {
+        modelProbe(args)
         return
     }
     if (args.contains("--v6-model")) {
@@ -2872,6 +2877,68 @@ private fun feedScan(repo: ContentRepository, args: Array<String>) {
             )
         }
         println("feed-scan result ok=$ok/${items.size} failures=$failures")
+    } finally {
+        repo.http.connectionPool.evictAll()
+        repo.http.dispatcher.executorService.shutdown()
+    }
+}
+
+/**
+ * 2026-12-15 新协议探针：按最新抓包打 `POST /novel/player/video_model/v1/`。
+ *
+ * 抓包请求体只带 `video_id` + `biz_param.need_all_video_definition/video_platform` +
+ * `content_type=1004`；签名头只有 x-helios/x-medusa/x-ss-stub（无 gorgon/khronos）。
+ */
+private fun modelProbe(args: Array<String>) {
+    val at = args.indexOf("--model-probe")
+    val id = args.getOrNull(at + 1)?.takeIf { it.matches(Regex("[0-9]{1,30}")) }
+        ?: error("用法: --model-probe <videoId>")
+    val session = PlaybackDeviceSession()
+    val repo = ContentRepository(playbackSession = session)
+    val client = repo.http.newBuilder().cookieJar(okhttp3.CookieJar.NO_COOKIES).build()
+    try {
+        val identity = session.profile(repo.http)
+        for (host in listOf("api5-normal-sinfonlineb.fqnovel.com", "api5-normal-sinfonlinea.fqnovel.com")) {
+            for (vp in listOf("3", "0", "1024")) {
+                val now = System.currentTimeMillis()
+                val params = linkedMapOf(
+                    "aid" to "8662", "app_name" to "novelread",
+                    "version_code" to (identity.values["version_code"] ?: "73932"),
+                    "version_name" to (identity.values["version_name"] ?: "7.3.9.32"),
+                    "channel" to (identity.values["channel"] ?: "xiaomi_8662_64"),
+                    "device_platform" to "android",
+                    "device_type" to (identity.values["device_type"] ?: "23127PN0CC"),
+                    "os_version" to (identity.values["os_version"] ?: "14"),
+                    "update_version_code" to (identity.values["update_version_code"] ?: "73932"),
+                    "iid" to identity.values.getValue("iid"),
+                    "cdid" to identity.values.getValue("cdid"),
+                    "device_id" to identity.values.getValue("device_id"),
+                    "_rticket" to now.toString(),
+                )
+                val body = """{"video_id":"$id","biz_param":{"need_all_video_definition":true,"video_platform":$vp},"content_type":1004}""".toByteArray(Charsets.UTF_8)
+                val url = "https://$host/novel/player/video_model/v1/"
+                    .toHttpUrl().newBuilder().apply { params.forEach { (k, v) -> addQueryParameter(k, v) } }.build()
+                val signed = MobilePlayback.signer.sign(url.toString(), body, identity.values)
+                val req = okhttp3.Request.Builder().url(signed.url)
+                    .header("User-Agent", identity.videoUa)
+                    .header("Accept-Language", "zh-CN,zh;q=0.9")
+                    .apply {
+                        signed.headers.forEach { (k, v) -> header(k, v) }
+                        if (identity.cookie.isNotBlank()) header("Cookie", identity.cookie)
+                        if (identity.deviceToken.isNotBlank()) header("x-tt-token", identity.deviceToken)
+                    }
+                    .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+                val line = runCatching {
+                    RequestScope.execute(client.newCall(req)) { r ->
+                        val text = r.body?.string().orEmpty()
+                        val rends = runCatching { DesktopLinkV6.parse(text, id) }.getOrNull()
+                        "http=${r.code}; bytes=${text.length}; variants=${rends?.size}; codecs=${rends?.map { it.codec }?.distinct()}"
+                    }
+                }.getOrElse { "ERR ${it.javaClass.simpleName}: ${it.message?.take(80)}" }
+                println("model-probe host=${host.substring(17, 18)} vp=$vp $line")
+            }
+        }
     } finally {
         repo.http.connectionPool.evictAll()
         repo.http.dispatcher.executorService.shutdown()

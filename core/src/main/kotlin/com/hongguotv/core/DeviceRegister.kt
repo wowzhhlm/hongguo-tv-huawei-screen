@@ -65,6 +65,13 @@ object DeviceRegister {
         val newUser: Boolean = false,
         /** `Set-Cookie` 里可直接回写的那几项（`install_id` / `ttreq` / `store-region` …）。 */
         val cookies: Map<String, String> = emptyMap(),
+        /**
+         * 注册响应下发的 klink 设备令牌（`klink_egdi`）。
+         *
+         * 2026-12-15 抓包：注册与播放模型接口的 query 都带同一枚 `klink_egdi`，
+         * 它是设备身份的一部分，缺失或沿用别的设备的旧值会被判异常客户端回空包。
+         */
+        val klinkEgdi: String = "",
     )
 
     /**
@@ -242,6 +249,7 @@ object DeviceRegister {
             json.optString("device_token", ""),
             json.optInt("new_user", 0) == 1,
             cookies,
+            json.optString("klink_egdi", ""),
         )
     }
 }

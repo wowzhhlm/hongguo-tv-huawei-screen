@@ -4,6 +4,24 @@
 
 ---
 
+## 更新：v0.24.9（2026-12-15）修复「播放源暂无数据 / 播放信息接口返回空响应」
+
+- APK：`hongguo-screen-v0.24.9.apk`，4,441,925 字节，versionCode `52`。
+- 签名沿用 v1 + v2，证书 SHA-256 `6a205e7509e70d8ee534c39a82d95b7c675a1c2e92d0420629b7341ce2e4d6bc`，可直接覆盖安装，数据不丢。
+- SHA-256：`5bc38b2a6d1b525ecedcf5a52cea87dac4b961860ace0ac1623c1d56df2d596e`。
+
+改动：
+
+1. 注册响应解析 `klink_egdi`，会话画像写入 `klink_egdi` 并保留注册下发的 `device_token`。
+2. 播放取址 query 统一回传 `klink_egdi`，请求头改用抓包一致的 `x-tt-token`。
+3. 主链路、备用接入点与 `streamLadderVideoTab` 均传入设备令牌。
+4. openHarmony V6 签名按新抓包顺序与字段集合对齐，不再追加 `_rticket`。
+5. 验证：`:core:test` 433、`:app:testDebugUnitTest` 377 全通过；抓包对应剧集 154/154、60/60、60/60 集取址成功，`--play-fetch` 最高档 HTTP 206 可播。
+
+详见 [`RELEASE_0.24.9.md`](RELEASE_0.24.9.md)。
+
+---
+
 ## 更新：v0.24.8（2026-12-14）搜索终态可见，修复「不显示结果也不显示成功/失败」
 
 - APK：`hongguo-screen-v0.24.8.apk`，4,441,743 字节，versionCode `51`。
