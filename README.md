@@ -4,6 +4,23 @@
 
 ---
 
+## 更新：v0.24.12（2026-12-15）优化换集轻微卡顿：开启下一集样本预加载
+
+- APK：`hongguo-screen-v0.24.12.apk`，4,442,434 字节，versionCode `55`。
+- 签名沿用 v1 + v2，证书 SHA-256 `6a205e7509e70d8ee534c39a82d95b7c675a1c2e92d0420629b7341ce2e4d6bc`，可直接覆盖安装，数据不丢。
+- SHA-256：`80b857e479b1b9e98180beb24122eeb8f3be9708b10295c1b3a3ed74a5ef923b`。
+
+改动：
+
+1. 开启 `ExoPlayer.PreloadConfiguration`（12 秒）：下一集在片尾加入播放队列后即后台预加载 `MediaPeriod` 与样本，自动换集时复用预加载池，不再到切换点才从零缓冲与选轨。
+2. 新增 `PrefetchPolicy.NEXT_EPISODE_PRELOAD_MS`，预加载时长位于片尾 30 秒预取窗口内，保证切集前完成。
+3. 新增回归用例 `queuedNextEpisodePreloadFitsInsideWarmupWindow`；`:core:test` 434/434、`:app:testDebugUnitTest` 378/378 全通过。
+4. 按要求未通过 ADB 安装到电视，由在线更新安装后实机验证。
+
+详见 [`RELEASE_0.24.12.md`](RELEASE_0.24.12.md)。
+
+---
+
 ## 更新：v0.24.11（2026-12-15）修复快速切后台再切回前台黑屏无法播放
 
 - APK：`hongguo-screen-v0.24.11.apk`，4,441,934 字节，versionCode `54`。

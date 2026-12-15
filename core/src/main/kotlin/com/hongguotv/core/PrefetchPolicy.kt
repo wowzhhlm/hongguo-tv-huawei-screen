@@ -4,6 +4,12 @@ package com.hongguotv.core
 object PrefetchPolicy {
     const val WARM_BYTES = 2 * 1024 * 1024
 
+    /**
+     * 队列里的下一集由 ExoPlayer 预加载的媒体时长。够覆盖切集后的解码器初始化与起播缓冲，
+     * 又小于 nearEnd 的 30 秒窗口，保证预加载在切集前完成。
+     */
+    const val NEXT_EPISODE_PRELOAD_MS = 12_000L
+
     /** Wall-clock time to the end matters: long episodes must not outlive the slot TTL. */
     fun nearEnd(position: Long, duration: Long, speed: Float): Boolean {
         if (
