@@ -4,6 +4,23 @@
 
 ---
 
+## 更新：v0.24.13（2026-12-16）换集优化：备用渲染器预暖下一集解码器
+
+- APK：`hongguo-screen-v0.24.13.apk`，4,442,475 字节，versionCode `56`。
+- 签名沿用 v1 + v2，证书 SHA-256 `6a205e7509e70d8ee534c39a82d95b7c675a1c2e92d0420629b7341ce2e4d6bc`，可直接覆盖安装，数据不丢。
+- SHA-256：`44c69b817ba6037b9638c6a22c4e11734961eb779e93c80919f895d8ca1a0610`。
+
+改动：
+
+1. 开启 Media3 视频渲染器预暖（`experimentalSetEnableMediaCodecVideoRendererPrewarming`）：下一集预加载并选轨完成后，由备用渲染器提前初始化对应格式的解码器，换集时直接切换，避免切换点重建解码器造成停顿。
+2. 预暖失败时 ExoPlayer 自动回退原切换路径，不影响正常播放。
+3. 新增 `PlaybackRenderersTest.videoRendererEnablesCodecPrewarming`；`:core:test` 434/434、`:app:testDebugUnitTest` 379/379 全通过。
+4. 按要求未通过 ADB 安装到电视，由在线更新安装后实机验证。
+
+详见 [`RELEASE_0.24.13.md`](RELEASE_0.24.13.md)。
+
+---
+
 ## 更新：v0.24.12（2026-12-15）优化换集轻微卡顿：开启下一集样本预加载
 
 - APK：`hongguo-screen-v0.24.12.apk`，4,442,434 字节，versionCode `55`。
