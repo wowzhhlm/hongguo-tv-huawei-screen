@@ -446,6 +446,8 @@ class MainActivity : Activity() {
     private var video: RemoteVideo? = null
     private var playbackReady = false
     private var pausedForLifecycle = false
+    // 切后台前是否处于播放意图：回前台据此恢复播放，避免 onPause 清掉 requestedAutoplay 后永久停在暂停态。
+    private var resumePlaybackOnReturn = false
     private lateinit var hud: LinearLayout
     private var seekHint: TextView? = null
     private var persistentBar: ProgressBar? = null
@@ -4444,6 +4446,32 @@ class MainActivity : Activity() {
         // Updating the label is sufficient; rebuilding here loses the focused control.
     }
 
+    /**
+     * 回到前台但 onStop 未触发（快速切后台再切回）：播放器实例仍保留，onPause 已把
+     * requestedAutoplay 清零并暂停播放。这里按切走前的播放意图恢复播放并清掉生命周期暂停标记，
+     * 否则播放器停在暂停态、重建后的 surface 没有新帧，画面表现为黑屏且无法自行恢复。
+     */
+    private fun restorePlayerAfterBackground(resume: Boolean) {
+        if (screen != "player" || playError || sleepStopped) return
+        requestedAutoplay = resume
+        pausedForLifecycle = !resume
+        val p = player
+        if (p == null) {
+            if (resume && detail != null) playEpisode(episodeIndex, currentPosition(), autoplay = true)
+            return
+        }
+        if (resume) {
+            if (p.playbackState == Player.STATE_ENDED) p.seekTo(0)
+            p.play()
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            p.pause()
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        syncMediaSession()
+        updatePlaybackText()
+    }
+
     private fun togglePlayback() =
         requestPlayback(
             !(if (playbackReady) player?.playWhenReady ?: requestedAutoplay else requestedAutoplay)
@@ -5182,6 +5210,8 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        val resumeAfterReturn = resumePlaybackOnReturn
+        resumePlaybackOnReturn = false
         phoneConsole.resume()
         foreground = true
         startGradualPreloading()
@@ -5199,7 +5229,7 @@ class MainActivity : Activity() {
                     // 造成 surface 重新绑定失败/黑屏。下面 5183 行的 resume 亦幂等。
                     homeFeed?.resume()
                 } else when (screen) {
-                    "player" -> playEpisode(episodeIndex, startPosition, autoplay = false)
+                    "player" -> playEpisode(episodeIndex, startPosition, autoplay = resumeAfterReturn)
                     "detail" ->
                         if (detail != null) showDetail(false)
                         else
@@ -5235,6 +5265,8 @@ class MainActivity : Activity() {
                 val waiting = deferredWork
                 deferredWork = null
                 waiting?.apply?.invoke()
+                // 快速切后台再切回时 onStop 可能未触发，播放器仍存在但已被 onPause 暂停。
+                if (screen == "player") restorePlayerAfterBackground(resumeAfterReturn)
             }
             homeFeed?.resume()
             if (screen == "catalog" && tab != 0 && tab != 8) favoriteMonitor.check()
@@ -5243,6 +5275,14 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        // 先记录切走前是否在播；onPause 随后会清空 requestedAutoplay 并暂停播放器。
+        resumePlaybackOnReturn =
+            foreground &&
+                screen == "player" &&
+                !playError &&
+                !sleepStopped &&
+                !pausedForLifecycle &&
+                (requestedAutoplay || player?.playWhenReady == true)
         cancelEpisodeSwitch()
         playerShortcutKeys.clear()
         gradualPreloader?.pause()

@@ -34,6 +34,35 @@ class TvUsabilityTest {
         else if (view is TextView) listOf(view) else emptyList()
 
     @Test
+    fun returningFromBackgroundRestoresPlaybackIntentAfterPause() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).create()
+        val activity = controller.get()
+        try {
+            val library = get(activity, "library") as Library
+            (get(library, "loader") as ExecutorService).submit {}.get(5, TimeUnit.SECONDS)
+            val account = get(activity, "cloudAccount") as AccountController
+            (get(account, "worker") as ExecutorService).submit {}.get(5, TimeUnit.SECONDS)
+            ShadowLooper.idleMainLooper()
+            set(activity, "screen", "player")
+            set(activity, "foreground", true)
+            set(activity, "initialCatalogPending", false)
+            set(activity, "restoreStoppedPage", false)
+            set(activity, "requestedAutoplay", true)
+            set(activity, "pausedForLifecycle", false)
+            MainActivity::class.java.getDeclaredMethod("onPause").apply { isAccessible = true }.invoke(activity)
+            assertEquals(false, get(activity, "requestedAutoplay"))
+            assertEquals(true, get(activity, "pausedForLifecycle"))
+            assertEquals(true, get(activity, "resumePlaybackOnReturn"))
+            MainActivity::class.java.getDeclaredMethod("onResume").apply { isAccessible = true }.invoke(activity)
+            assertEquals(true, get(activity, "requestedAutoplay"))
+            assertEquals(false, get(activity, "pausedForLifecycle"))
+            assertFalse(get(activity, "resumePlaybackOnReturn") as Boolean)
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test
     fun nextSeasonBannerDoesNotOpenDialogAndIsRemovedOnCancelAndBackground() {
         val controller = Robolectric.buildActivity(MainActivity::class.java).create()
         val activity = controller.get()

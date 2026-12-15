@@ -4,6 +4,23 @@
 
 ---
 
+## 更新：v0.24.11（2026-12-15）修复快速切后台再切回前台黑屏无法播放
+
+- APK：`hongguo-screen-v0.24.11.apk`，4,441,934 字节，versionCode `54`。
+- 签名沿用 v1 + v2，证书 SHA-256 `6a205e7509e70d8ee534c39a82d95b7c675a1c2e92d0420629b7341ce2e4d6bc`，可直接覆盖安装，数据不丢。
+- SHA-256：`4dd012f9cf8ca89b6a5f11a33913e4ce10362405add839c56785f43050e78269`。
+
+改动：
+
+1. `onPause` 清空 `requestedAutoplay` 前记录切走前的播放意图（`resumePlaybackOnReturn`），避免与用户手动暂停混淆。
+2. `onResume` 按意图恢复：`onStop` 已触发时以原播放意图调用 `playEpisode`；未触发 `onStop` 的快速切回场景调用 `restorePlayerAfterBackground()` 清除 `pausedForLifecycle` 并续播，不再停在黑屏暂停态。
+3. 新增回归测试 `returningFromBackgroundRestoresPlaybackIntentAfterPause`；`:core:test` 433/433、`:app:testDebugUnitTest` 378/378 全通过。
+4. 切集轻微卡顿不是设备轮换导致：轮换只在全部播放模型空响应时触发，正常切集和后台预取都不轮换。
+
+详见 [`RELEASE_0.24.11.md`](RELEASE_0.24.11.md)。
+
+---
+
 ## 更新：v0.24.10（2026-12-15）修复智慧屏「播放源暂无数据」：旧导入设备身份已失效
 
 - APK：`hongguo-screen-v0.24.10.apk`，4,441,620 字节，versionCode `53`。
