@@ -119,6 +119,18 @@ class DramaFeedState {
         }
     }
 
+    /**
+     * 重排当前作品之后尚未展示的候选，已浏览项与当前播放位置保持不变。
+     * 排序结果必须仍是同一批作品，防止候选被意外丢弃。
+     */
+    fun reorderUpcoming(transform: (List<Series>) -> List<Series>) {
+        if (index + 1 >= items.size) return
+        val upcoming = items.drop(index + 1)
+        val reordered = transform(upcoming)
+        if (reordered.size != upcoming.size || reordered.map { it.id }.toSet() != upcoming.map { it.id }.toSet()) return
+        items = items.take(index + 1) + reordered
+    }
+
     /** Start another recommendation batch without clearing the visible carousel or playback. */
     fun continueBatch() {
         recommendationCursor = recommendationCursor.nextBatch(restartSession = true)

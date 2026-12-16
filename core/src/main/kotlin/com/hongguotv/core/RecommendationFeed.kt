@@ -383,6 +383,52 @@ class RecommendationFeed(
 
     companion object {
         /**
+         * TV 端封面优先用横版画面：`horiz_cover` → 首集视频帧 `cover` → 竖版海报 `series_cover`。
+         * 竖版海报仅在横版字段缺失时兜底，避免推荐页整页呈现为竖长条。
+         */
+        private fun recommendationCover(row: JSONObject): String {
+            val videos = row.optJSONArray("video_list")?.objects().orEmpty()
+            val video =
+                videos.firstOrNull { it.optInt("vid_index", -1) == 1 } ?: videos.firstOrNull()
+            val candidates =
+                listOf(
+                    video?.str("horiz_cover").orEmpty(),
+                    video?.str("cover").orEmpty(),
+                    row.str("series_cover"),
+                    row.str("cover"),
+                )
+            return cleanUrl(candidates.firstOrNull { it.isNotBlank() }.orEmpty())
+        }
+
+        /** 首集是否为竖屏画面；仅作为排序信号，不改变可播性判断。 */
+        private fun recommendationVertical(row: JSONObject): Boolean {
+            val videos = row.optJSONArray("video_list")?.objects().orEmpty()
+            val video =
+                videos.firstOrNull { it.optInt("vid_index", -1) == 1 } ?: videos.firstOrNull()
+            return video?.optBoolean("vertical", false) ?: false
+        }
+
+        /** 推荐项的类型标签 `category_schema`，与详情页标签同格式，用于本地偏好加权。 */
+        private fun recommendationTags(row: JSONObject): String {
+            val raw = row.opt("category_schema")
+            val array =
+                when (raw) {
+                    is JSONArray -> raw
+                    is String ->
+                        if (raw.trimStart().startsWith("[")) runCatching { JSONArray(raw) }.getOrNull()
+                        else null
+                    else -> null
+                } ?: return ""
+            return (0 until minOf(array.length(), 5))
+                .mapNotNull { index ->
+                    val item = array.optJSONObject(index)
+                    (item?.str("name") ?: array.optString(index)).takeIf { it.isNotBlank() }
+                }
+                .distinct()
+                .joinToString(" · ")
+        }
+
+        /**
          * The signed-in mall tab is personalized and far larger than account payloads; the strict 2
          * MiB account reader must not gate this feed.
          */
@@ -523,16 +569,18 @@ class RecommendationFeed(
                             Series(
                                 id,
                                 title,
-                                cleanUrl(row.str("series_cover").ifBlank { row.str("cover") }),
+                                recommendationCover(row),
                                 row.str("series_intro").ifBlank { row.str("video_desc") },
                                 row.optInt("episode_cnt")
                                     .takeIf { it > 0 }
                                     ?.let { "共 $it 集" }
                                     .orEmpty(),
+                                tags = recommendationTags(row),
                                 followers =
                                     row.optLong("followed_cnt", row.optLong("favorite_cnt", 0))
                                         .coerceAtLeast(0),
                                 plays = row.optLong("series_play_cnt", 0).coerceAtLeast(0),
+                                vertical = recommendationVertical(row),
                             )
                     }
                     .distinctBy { it.id }

@@ -68,6 +68,8 @@ data class Series(
     val followers: Long = 0,
     /** 播放量。取自推荐流 `video_detail.series_play_cnt`，未提供时为 0。 */
     val plays: Long = 0,
+    /** 视频是否为竖屏画面。推荐流取首集 `video_list[0].vertical`；未提供时按横屏处理。 */
+    val vertical: Boolean = false,
 ) {
     fun toJson() =
         JSONObject()
@@ -79,6 +81,7 @@ data class Series(
             .put("tags", tags)
             .put("followers", followers)
             .put("plays", plays)
+            .put("vertical", vertical)
 
     companion object {
         fun fromJson(o: JSONObject) =
@@ -91,6 +94,7 @@ data class Series(
                 o.str("tags"),
                 followers = o.optLong("followers", 0),
                 plays = o.optLong("plays", 0),
+                vertical = o.optBoolean("vertical", false),
             )
     }
 }

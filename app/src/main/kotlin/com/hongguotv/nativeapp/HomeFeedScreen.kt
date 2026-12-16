@@ -42,6 +42,8 @@ internal class HomeFeedScreen(
     private val onSpeedChange: (Float) -> Unit = {},
     private val onQualityChange: (Int) -> Unit = {},
     private val openEpisodes: (Series) -> Unit = {},
+    // 推荐候选重排（横屏优先 + 本地偏好）；默认保持上游顺序，兼容既有测试与调用方。
+    private val rankRecommendations: (List<Series>) -> List<Series> = { it },
 ) : LinearLayout(activity), Closeable {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newFixedThreadPool(2)
@@ -1138,7 +1140,7 @@ internal class HomeFeedScreen(
             if (recommendation) backend.recommendations(page, cursor)
             else backend.categoryRecommendations(category, page, cursor)
         }) { result ->
-            state.append(result, page)
+            state.append(result.copy(items = rankRecommendations(result.items)), page)
             if (advance) state.move(1)
             if (state.current == null) {
                 status.text = "暂时没有可播放的作品，可切换类型或重试"
@@ -1423,7 +1425,11 @@ internal class HomeFeedScreen(
                 catalogScope = null
                 val before = state.items.map { it.id }.toSet()
                 val batch = result.getOrNull()
-                if (batch != null && page == state.page + 1) state.append(batch, page)
+                if (batch != null && page == state.page + 1) {
+                    state.append(batch, page)
+                    // 新到的一页与尚未展示的尾部合并后重新排序，形成跨页候选池。
+                    state.reorderUpcoming(rankRecommendations)
+                }
                 val added = batch?.items?.any { it.id !in before } == true
                 if (!added) {
                     catalogFailed = true

@@ -1186,6 +1186,9 @@ class MainActivity : Activity() {
                         focusEpisodesOnDetail = true
                         openDetail(series, resume = true, fromHome = true)
                     },
+                    rankRecommendations = { items ->
+                        TvFeedRanker.rank(items, library.feedPreference())
+                    },
                 )
             homeFeed = feed
             container.addView(feed, lp(-1, 0).apply { weight = 1f })

@@ -75,6 +75,51 @@ class RecommendationFeedTest {
     }
 
     @Test
+    fun recommendationRowsUseLandscapeCoverAndExposeVerticalFlagAndTags() {
+        val schema =
+            JSONArray()
+                .put(JSONObject().put("name", "奇幻"))
+                .put(JSONObject().put("name", "异界"))
+        val video =
+            JSONObject()
+                .put("vid_index", 1)
+                .put("cover", "https://example.com/landscape.jpg")
+                .put("horiz_cover", "")
+                .put("vertical", true)
+        val row =
+            JSONObject()
+                .put("series_id", "101")
+                .put("series_title", "推荐作品101")
+                .put("series_cover", "https://example.com/portrait.jpg")
+                .put("category_schema", schema)
+                .put("video_list", JSONArray().put(video))
+        val cell =
+            JSONObject()
+                .put("cell_data", JSONArray().put(JSONObject().put("video_data", JSONArray().put(row))))
+        val tab =
+            JSONObject()
+                .put("tab_type", 16)
+                .put("cell_data", JSONArray().put(cell))
+                .put("session_id", "test-page-session")
+        val data =
+            JSONObject()
+                .put("code", 0)
+                .put("data", JSONObject().put("tab_item", JSONArray().put(tab)))
+        val item = RecommendationFeed.parse(data).first.items.single()
+        assertEquals("https://example.com/landscape.jpg", item.cover)
+        assertTrue(item.vertical)
+        assertEquals("奇幻 · 异界", item.tags)
+
+        video.put("horiz_cover", "https://example.com/horizontal.jpg")
+        video.put("vertical", false)
+        row.put("category_schema", schema.toString())
+        val preferred = RecommendationFeed.parse(data).first.items.single()
+        assertEquals("https://example.com/horizontal.jpg", preferred.cover)
+        assertFalse(preferred.vertical)
+        assertEquals("奇幻 · 异界", preferred.tags)
+    }
+
+    @Test
     fun countsTheRecommendationTabEvenWhenAnotherTabComesFirst() {
         val data = JSONObject(response())
         val tabs = data.getJSONObject("data").getJSONArray("tab_item")

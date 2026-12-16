@@ -4,6 +4,24 @@
 
 ---
 
+## 更新：v0.24.15（2026-12-16）TV 推荐页横屏优先 + 本地观看偏好排序
+
+- APK：`hongguo-screen-v0.24.15.apk`，4,443,658 字节，versionCode `58`。
+- 签名沿用 v1 + v2，证书 SHA-256 `6a205e7509e70d8ee534c39a82d95b7c675a1c2e92d0420629b7341ce2e4d6bc`，可直接覆盖安装，数据不丢。
+- SHA-256：`c2bb7b64421894a1033d2239a48e09d6a3581e70a013ca0dcbb686ca8969e8b9`。
+
+改动：
+
+1. 推荐封面优先使用横版画面：`horiz_cover` → 首集视频帧 `cover` → `series_cover` 兜底。
+2. 解析首集 `vertical` 竖屏标记与 `category_schema` 类型标签。
+3. 新增 `TvFeedRanker`：横屏优先，其次按本机观看历史/收藏/追剧偏好加权，已看降权、隐藏置后，同分保持上游顺序。
+4. 首页推荐翻页时与待播尾部合并重排形成跨页候选池，不改变推荐接口与分页游标。
+5. 新增 `TvFeedRankerTest` 与推荐解析回归测试；`:core:test` 439/439、`:app:testDebugUnitTest` 378/378 全通过。
+
+详见 [`RELEASE_0.24.15.md`](RELEASE_0.24.15.md)。
+
+---
+
 ## 更新：v0.24.14（2026-12-16）回退预加载与解码器预暖，修复换集黑屏/闪屏与 VVC 误报
 
 - APK：`hongguo-screen-v0.24.14.apk`，4,441,933 字节，versionCode `57`。
