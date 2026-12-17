@@ -656,8 +656,10 @@ class HomeFeedScreenTest {
             val registering = request.url.encodedPath == "/service/2/device_register/"
             val optional = request.url.encodedPath in listOf("/service/2/app_alert_check/", "/reading/crypt/registerkey")
             val body = when {
-                registering -> if (registrations.incrementAndGet() == 1) "" else
-                    """{"device_id":"7000000000001234567","install_id":"7000000000007654321"}"""
+                // klink 主路径在此场景恒空，回退 legacy；计数只统计 legacy 请求，保留重试语义。
+                registering -> if (request.url.host == "log-klink.zijieapi.com") "" else
+                    if (registrations.incrementAndGet() == 1) "" else
+                        """{"device_id":"7000000000001234567","install_id":"7000000000007654321"}"""
                 compatible -> """{"code":0,"data":{"101":{"video_model":{"video_list":{"video_1":{"vheight":720,"codec_type":"h264","main_url":"https://example.com/recovered.mp4"}}}}}}"""
                 else -> ""
             }

@@ -317,11 +317,9 @@ constructor(
         extra: Map<String, String> = emptyMap(),
         body: ByteArray? = null,
     ): Request.Builder {
-        val profile = identity.values + mapOf(
-            "version_code" to "73932", "manifest_version_code" to "73932",
-            "update_version_code" to "73932", "pv_player" to "73932",
-            "version_name" to "7.3.9.32",
-        )
+        // 2026-12-17：版本必须取自注册身份本身。旧实现固定 73932，
+        // 与 74932 真机画像混用会被服务端判为身份自相矛盾。
+        val profile = identity.values
         val signed = identity.signer(clock, profile)
             .signPlayback(base, profile + extra, body, now = clock())
         return signedRequest(signed.url, signed).apply {
@@ -336,14 +334,12 @@ constructor(
         val allowed = setOf("ac", "channel", "aid", "app_name", "version_code", "version_name",
             "device_platform", "os", "ssmix", "device_type", "device_brand", "language", "os_api",
             "os_version", "manifest_version_code", "resolution", "dpi", "update_version_code", "device_id", "iid")
-        val profile = identity.values.filterKeys { it in allowed } + mapOf(
-            "version_code" to "73532", "version_name" to "7.3.5.32", "manifest_version_code" to "73532",
-            "update_version_code" to "73532", "_rticket" to now.toString())
+        val profile = identity.values.filterKeys { it in allowed } + mapOf("_rticket" to now.toString())
         val query = Signer.encode(profile.toSortedMap())
         val payload = """{"biz_param":{"need_all_video_definition":true,"video_platform":3},"content_type":1,"video_id":"$id"}""".toByteArray()
         val request = Request.Builder()
             .url("https://${PlayRetryPlan.host(0)}/novel/player/video_model/v1/?$query")
-            .header("User-Agent", VendorConstants.VIDEO_UA.replace("/71332", "/73532"))
+            .header("User-Agent", identity.videoUa)
             .header("Accept", "application/json").header("Sdk-Version", "2").header("X-XS-From-Web", "0")
             .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
         PlayerSignature().headers(query, payload, identity.values.getValue("device_id"), now)
@@ -1366,6 +1362,28 @@ constructor(
                 if (lastFailure == null) lastFailure = v6 else lastFailure!!.addSuppressed(v6)
             }
         }
+        // 2026-12-17：红果主源全部失败后，换番茄身份（aid=1967 / com.dragon.read.next）
+        // 重新注册并取址。同一份短剧 id 在两侧均由现网真机成功取回 video_model。
+        if (!speculative && lastFailure != null && playbackSession.existing()?.profileTag != PlaybackDeviceProfiles.fanqie74932.tag) {
+            val switched =
+                try {
+                    playbackSession.rotateTo(http, PlaybackDeviceProfiles.fanqie74932.tag)
+                } catch (error: IOException) {
+                    lastFailure!!.addSuppressed(error)
+                    false
+                }
+            if (switched) {
+                synchronized(upcomingPlaybackModels) { upcomingPlaybackModels.clear() }
+                try {
+                    return streamLadderDesktopV6(
+                        id, speculative = speculative,
+                        deviceToken = playbackSession.existing()?.deviceToken.orEmpty(),
+                    )
+                } catch (fanqie: IOException) {
+                    lastFailure!!.addSuppressed(fanqie)
+                }
+            }
+        }
         throw lastFailure ?: EmptyPlaybackResponseException("stage=backup-devices-exhausted")
     }
 
@@ -1417,9 +1435,10 @@ constructor(
         deviceToken: String = "",
     ): StreamLadder {
         RequestScope.ensureActive()
-        val profile = PlaybackDeviceProfiles.desktopV6
         val identity = playbackSession.existing()
             ?: if (speculative) throw IOException("播放设备尚未就绪") else playbackSession.profile(http)
+        // 用当前身份来源对应的 V6 画像：红果 8662 与番茄 1967 的 query 不能互换。
+        val profile = PlaybackDeviceProfiles.v6For(identity.profileTag)
         val values = identity.values.toMap() + profile.fields
         val now = clock()
         val anonymous = http.newBuilder().cookieJar(CookieJar.NO_COOKIES).build()

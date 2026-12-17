@@ -114,18 +114,26 @@ object DeviceRegister {
         // 异常客户端并静默返回 200/0B。改为从同一套画像取值，缺省仍保持历史形态。
         val versionCode = value("version_code", "73932").toIntOrNull() ?: 73932
         val versionName = value("version_name", "7.3.9.32")
+        // 2026-12-17：aid/package/channel/os 必须与播放 query 取自同一套画像。
+        // 旧实现写死 aid=8662 + com.phoenix.read（不是 .next）并固定 Android 机型，
+        // 与抓包真机的 openHarmony / 8662 / com.phoenix.read.next 不一致，容易被判异常客户端。
+        val aid = value("aid", "8662")
+        val packageName = value("package", "com.phoenix.read")
+        val osName = value("os", "Android")
+        val platform = value("device_platform", "android")
         val json = org.json.JSONObject()
         json.put("magic_tag", "ss_app_log")
         json.put(
             "header",
             org.json.JSONObject().apply {
-                put("display_name", "红果免费短剧")
+                put("display_name", value("display_name", "红果免费短剧"))
+                put("app_name", value("app_name", "novelread"))
                 put("update_version_code", versionCode)
                 put("manifest_version_code", versionCode)
                 put("app_version_minor", versionName)
-                put("aid", 8662)
+                put("aid", aid.toIntOrNull() ?: 8662)
                 put("channel", value("channel", "69310258a"))
-                put("package", "com.phoenix.read")
+                put("package", packageName)
                 put("app_version", versionName)
                 put("version_code", versionCode)
                 put("sdk_version", "3.7.0-rc.34-fanqie-xiaoshuo")
@@ -133,7 +141,7 @@ object DeviceRegister {
                 put("git_hash", "3a88f4e")
                 // `os_version` 必须是**字符串**：写成数字（`12`）服务端直接回 `device_id=0`
                 // （实测字符串 6/6 成功、数字 0/6）。`os_api` / `density_dpi` 两种都收。
-                put("os", "Android")
+                put("os", osName)
                 put("os_version", value("os_version", "12"))
                 put("os_api", value("os_api", "32").toIntOrNull() ?: 32)
                 put("device_model", value("device_type", "AOSP on Intel Platform"))
@@ -168,7 +176,7 @@ object DeviceRegister {
                 put("sim_serial_number", org.json.JSONArray())
                 put("oaid_may_support", false)
                 put("req_id", UUID.randomUUID().toString())
-                put("device_platform", "android")
+                put("device_platform", platform)
                 put(
                     "custom",
                     org.json.JSONObject().apply {
@@ -200,7 +208,7 @@ object DeviceRegister {
                 (device["user_agent"]?.takeIf { it.isNotBlank() } ?: VendorConstants.APP_UA),
             "Content-Type" to "application/octet-stream;tt-data=a",
             "log-encode-type" to "gzip",
-            "x-ss-dp" to "8662",
+            "x-ss-dp" to (device["aid"]?.takeIf { it.isNotBlank() } ?: "8662"),
             "x-ss-req-ticket" to now.toString(),
             "x-vc-bdturing-sdk-version" to "4.0.3.cn",
             "lc" to "101",
@@ -214,6 +222,72 @@ object DeviceRegister {
         )
 
     fun url() = HOST + PATH + QUERY
+
+    /**
+     * 2026-12-17 实抓注册形态：klink 网关 + 全量设备 query + 仅 x-helios/x-medusa 两个签名头。
+     * 老接口（log5-applog + 简 query + 无签名头）在新版风控下会被判异常客户端，
+     * 是「播放设备注册失败」的直接原因。首次冷启动不下发身份，故这三项省略。
+     */
+    private val KLINK_KEYS = listOf(
+        "need_personal_recommend", "compliance_status", "cdid", "klink_egdi", "os_version",
+        "app_name", "channel", "os_api", "aid", "device_platform", "language",
+        "update_version_code", "device_id", "density_dpi", "device_type", "ssmix",
+        "version_name", "resolution", "app_version", "iid", "os", "device_brand",
+        "display_name", "version_code", "device_model", "rom_version", "package",
+        "dragon_device_type", "oaid",
+    )
+    private const val KLINK_URL = "https://log-klink.zijieapi.com/service/2/device_register/"
+
+    /** 全量设备 query；首次注册没有服务端下发的身份三项。 */
+    private fun klinkValues(device: Map<String, String>, includeIdentity: Boolean): Map<String, String> {
+        val values = linkedMapOf<String, String>()
+        for (key in KLINK_KEYS) {
+            if (!includeIdentity && key in setOf("device_id", "iid", "klink_egdi")) continue
+            values[key] = when (key) {
+                "density_dpi" -> device["dpi"] ?: ""
+                else -> device[key] ?: ""
+            }
+        }
+        values["tt_data"] = "a"
+        return values
+    }
+
+    fun klinkUrl(device: Map<String, String>, includeIdentity: Boolean = true): String =
+        "$KLINK_URL?${Signer.encode(klinkValues(device, includeIdentity).toSortedMap())}"
+
+    /**
+     * klink 注册头：按抓包只带两个新签名头，不用老接口的 x-ss-dp / x-neptune 组合。
+     * 签名分支算法与播放 V6 共用同一份 Signer，x-ss-stub 为小写十六进制。
+     *
+     * 签名参数从实际发送的 [url] query 反解，不另建 map。x-medusa 覆盖整个 URL，
+     * 若签名参数顺序与请求 URL 不一致，服务端验签必失败——从源头消除两处漂移。
+     */
+    fun klinkHeaders(
+        body: ByteArray,
+        device: Map<String, String>,
+        url: String,
+        now: Long = System.currentTimeMillis(),
+        cookie: String = "",
+        deviceToken: String = "",
+    ): Map<String, String> {
+        val values = linkedMapOf<String, String>()
+        url.substringAfter('?', "").split('&').filter { it.isNotBlank() }.forEach { part ->
+            val key = java.net.URLDecoder.decode(part.substringBefore('='), "UTF-8")
+            val value = java.net.URLDecoder.decode(part.substringAfter('=', ""), "UTF-8")
+            values[key] = value
+        }
+        val signed = Signer({ now }, values, desktopV6 = true)
+            .signPlayback(KLINK_URL, values, body, now = now, includeTicket = false)
+        val headers = linkedMapOf<String, String>()
+        signed.headers.forEach { (k, v) -> headers[k] = v }
+        headers["User-Agent"] = device["user_agent"]?.takeIf { it.isNotBlank() } ?: VendorConstants.APP_UA
+        headers["Content-Type"] = "application/octet-stream;tt-data=a"
+        headers["log-encode-type"] = "gzip"
+        headers["x-ss-stub"] = digest("MD5", body).hex()
+        if (cookie.isNotBlank()) headers["Cookie"] = cookie
+        if (deviceToken.isNotBlank()) headers["x-tt-token"] = deviceToken
+        return headers
+    }
 
     /**
      * 解析注册响应。

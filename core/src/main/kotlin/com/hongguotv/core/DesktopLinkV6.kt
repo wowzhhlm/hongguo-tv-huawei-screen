@@ -67,7 +67,8 @@ internal object DesktopLinkV6 {
         deviceToken: String = "",
         androidV5: Boolean = false,
     ): Request {
-        require(values["version_code"] in setOf("74732", "73932")) { "V6 请求必须使用 74732 或 73932 设备画像" }
+        // 2026-12-17 抓包确认现网真机为 7.4.9.32，签名与 74732 同代；旧值保留兼容历史画像。
+        require(values["version_code"] in setOf("74932", "74732", "73932")) { "V6 请求必须使用 74932/74732/73932 设备画像" }
         // 抓包 query 为 29 项封闭集合，不含 ac / host_abi / player_so_load /
         // is_android_pad_screen / manifest_version_code / pv_player 等 Android 字段，
         // 且用 density_dpi 而非 dpi。多项或少项都会被详情接口判成异常客户端回空包，

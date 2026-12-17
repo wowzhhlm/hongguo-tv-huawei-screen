@@ -30,7 +30,9 @@ class PlayerModelProtocolTest {
                 calls++
                 val request = chain.request()
                 assertEquals("/novel/player/video_model/v1/", request.url.encodedPath)
-                assertEquals("73532", request.url.queryParameter("version_code"))
+                // 版本必须取自当前注册画像，不再固定写死 73532。
+                assertEquals(PlaybackDeviceProfiles.current().values()["version_code"],
+                    request.url.queryParameter("version_code"))
                 assertNull(request.header("Cookie"))
                 assertNull(request.header("X-Medusa"))
                 response(request, JSONObject().put("code", 0).put("data", data).toString())

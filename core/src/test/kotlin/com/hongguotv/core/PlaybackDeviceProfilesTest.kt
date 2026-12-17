@@ -22,16 +22,29 @@ class PlaybackDeviceProfilesTest {
                 v.getValue("version_code"), v.getValue("manifest_version_code"))
             assertEquals(v.getValue("version_code"), v.getValue("update_version_code"))
             assertEquals(v.getValue("version_code"), v.getValue("pv_player"))
-            assertTrue("videoUa 必须带 version_code ${profile.tag}",
-                profile.videoUa.contains("com.phoenix.read/${v.getValue("version_code")} ("))
-            assertTrue("playerUa 必须带 version_code ${profile.tag}",
-                profile.playerUa.contains("com.phoenix.read/${v.getValue("version_code")} ("))
-            // UA 里用营销机型（如 Xiaomi 14），query 用 model code（如 23127PN0CC），
-            // 这是行业惯例，不要求字面相同；只要求 UA 承载同一 Android 大版本。
-            assertTrue("UA 必须带 Android 主版本 ${profile.tag}",
-                profile.videoUa.contains("Android ${v.getValue("os_version")};"))
-            assertTrue("注册/播放 UA 字段值应等于 videoUa ${profile.tag}",
-                profile.values()["user_agent"] == null || profile.values()["user_agent"] == profile.videoUa)
+            if (v["device_platform"] == "openHarmony") {
+                // 2026-12-17 真机抓包：鸿蒙画像的取址 UA 是纯 Cronet 串，
+                // 完整性由 appUa 中的包名+版本号保证，不能套用 Android UA 断言。
+                assertEquals(VendorConstants.DESKTOP_V6_UA, profile.videoUa)
+                assertTrue("appUa 必须带包名与版本 ${profile.tag}",
+                    profile.appUa.contains("${v.getValue("package")}/${v.getValue("version_code")} ("))
+            } else {
+                assertTrue("videoUa 必须带 version_code ${profile.tag}",
+                    profile.videoUa.contains("com.phoenix.read/${v.getValue("version_code")} ("))
+                assertTrue("playerUa 必须带 version_code ${profile.tag}",
+                    profile.playerUa.contains("com.phoenix.read/${v.getValue("version_code")} ("))
+                // UA 里用营销机型（如 Xiaomi 14），query 用 model code（如 23127PN0CC），
+                // 这是行业惯例，不要求字面相同；只要求 UA 承载同一 Android 大版本。
+                assertTrue("UA 必须带 Android 主版本 ${profile.tag}",
+                    profile.videoUa.contains("Android ${v.getValue("os_version")};"))
+            }
+            if (v["device_platform"] == "openHarmony") {
+                // 真机抓包：注册 UA 是完整 app 串，取址 UA 是纯 Cronet 串，两者本就不同。
+                assertEquals(profile.appUa, profile.values()["user_agent"])
+            } else {
+                assertTrue("注册/播放 UA 字段值应等于 videoUa ${profile.tag}",
+                    profile.values()["user_agent"] == null || profile.values()["user_agent"] == profile.videoUa)
+            }
         }
     }
 
@@ -40,6 +53,7 @@ class PlaybackDeviceProfilesTest {
         // 红果版本约定：version_code 7AB32 对应 version_name 7.A.B.32。
         val expected = mapOf(
             "73932" to "7.3.9.32", "74332" to "7.4.3.32", "71332" to "7.1.3.32",
+            "74932" to "7.4.9.32",
         )
         for (profile in PlaybackDeviceProfiles.all) {
             val v = profile.values()

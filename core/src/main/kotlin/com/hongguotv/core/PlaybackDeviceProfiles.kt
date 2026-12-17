@@ -91,8 +91,62 @@ object PlaybackDeviceProfiles {
         appUa = VendorConstants.DESKTOP_V6_UA,
     )
 
-    /** 画像顺序即首次尝试顺序：桌面端当天实测可播的画像优先。 */
+    /**
+     * 2026-12-17 HttpShark 实抓真机画像：鸿蒙 7 / 7.4.9.32 / LEM-AL50，
+     * 红果短剧（com.phoenix.read.next，aid=8662）与番茄小说（com.dragon.read.next，aid=1967）
+     * 在同一台设备上均成功取回 video_model。此前池内全是 Android 假机型，
+     * 注册/播放版本与现网真机不一致，是偶发「播放设备注册失败」的直接原因。
+     * 两份画像除 aid/package/channel/app_name 外完全一致，可互为备份源。
+     */
+    internal val hongguo74932: PlaybackProfile = PlaybackProfile(
+        tag = "hongguo-74932",
+        fields = mapOf(
+            "version_code" to "74932", "version_name" to "7.4.9.32",
+            "app_version" to "7.4.9", "manifest_version_code" to "74932",
+            "update_version_code" to "74932", "pv_player" to "74932",
+            "device_platform" to "openHarmony", "os" to "openHarmony",
+            "device_type" to "LEM-AL50", "device_model" to "LEM-AL50",
+            "device_brand" to "HUAWEI", "channel" to "huawei_store_8662",
+            "os_api" to "26", "os_version" to "7.0.0.111",
+            "rom_version" to "LEM-AL50 7.0.0.128(C00E111R1P2)",
+            "resolution" to "1136 * 2690", "dpi" to "500",
+            "language" to "zh-Hans", "package" to "com.phoenix.read.next",
+            "display_name" to "com.phoenix.read.next", "dragon_device_type" to "phone",
+            "ssmix" to "a", "app_name" to "novelread", "aid" to "8662",
+            "compliance_status" to "0", "need_personal_recommend" to "1",
+            "oaid" to "",
+            // 注册请求的 UA 是完整 app 串，取址请求才是纯 Cronet 串（2026-12-17 实抓）。
+            "user_agent" to "com.phoenix.read.next/74932 (Linux; U; OpenHarmony 7; zh-Hans-CN; LEM-AL50; Build/111; Cronet/107.0.5273.2)",
+        ),
+        videoUa = VendorConstants.DESKTOP_V6_UA,
+        playerUa = VendorConstants.DESKTOP_V6_UA,
+        appUa = "com.phoenix.read.next/74932 (Linux; U; OpenHarmony 7; zh-Hans-CN; LEM-AL50; Build/111; Cronet/107.0.5273.2)",
+    )
+
+    internal val fanqie74932: PlaybackProfile = PlaybackProfile(
+        tag = "fanqie-74932",
+        fields = hongguo74932.fields + mapOf(
+            "aid" to "1967", "channel" to "huawei_store_1967",
+            "package" to "com.dragon.read.next", "display_name" to "com.dragon.read.next",
+            "app_name" to "novelapp",
+            "user_agent" to "com.dragon.read.next/74932 (Linux; U; OpenHarmony 7; zh-Hans-CN; LEM-AL50; Build/111; Cronet/107.0.5273.2)",
+        ),
+        videoUa = VendorConstants.DESKTOP_V6_UA,
+        playerUa = VendorConstants.DESKTOP_V6_UA,
+        appUa = "com.dragon.read.next/74932 (Linux; U; OpenHarmony 7; zh-Hans-CN; LEM-AL50; Build/111; Cronet/107.0.5273.2)",
+    )
+
+    /** V6 取址按当前身份来源选择画像，避免把 8662 已注册身份套进 1967 的 query。 */
+    internal fun v6For(tag: String?): PlaybackProfile = when (tag) {
+        fanqie74932.tag -> fanqie74932
+        hongguo74932.tag -> hongguo74932
+        else -> desktopV6
+    }
+
+    /** 画像顺序即首次尝试顺序：2026-12-17 实抓真机画像优先。 */
     internal val all: List<PlaybackProfile> = listOf(
+        hongguo74932,
+        fanqie74932,
         // 桌面端 device.json（2026-11-23 15:24 仍有播放记录），全字段自洽。
         PlaybackProfile(
             tag = "xiaomi14-73932",

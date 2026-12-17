@@ -19,18 +19,38 @@ class PlaybackDeviceSession(
         // 注册 payload / UA / 版本必须与后续播放请求取自同一套画像，避免混合出矛盾设备。
         val device = PlaybackDeviceProfiles.current().values()
         val body = DeviceRegister.payload(device)
-        val request = Request.Builder().url(DeviceRegister.url())
-        DeviceRegister.headers(body, device).forEach { (key, value) ->
-            request.header(key, value)
-        }
-        request.post(body.toRequestBody("application/octet-stream".toMediaType()))
         // Registration has no account cookies. Cancellation belongs to the requesting work scope.
         val transport = http.newBuilder().cookieJar(CookieJar.NO_COOKIES).build()
-        RequestScope.execute(transport.newCall(request.build())) { response ->
-            val text = try { cloudResponse(response) } catch (_: EmptyAccountResponseException) {
-                throw EmptyPlaybackResponseException("stage=register")
+        // 2026-12-17 实抓：klink 网关 + 全量设备 query + 新签名头是现网有效形态，优先走它。
+        val klinkUrl = DeviceRegister.klinkUrl(device)
+        val klinkRequest = Request.Builder().url(klinkUrl)
+        DeviceRegister.klinkHeaders(body, device, klinkUrl).forEach { (key, value) ->
+            klinkRequest.header(key, value)
+        }
+        klinkRequest.post(body.toRequestBody("application/octet-stream".toMediaType()))
+        val klink = runCatching {
+            RequestScope.execute(transport.newCall(klinkRequest.build())) { response ->
+                val text = try { cloudResponse(response) } catch (_: EmptyAccountResponseException) {
+                    throw EmptyPlaybackResponseException("stage=register-klink")
+                }
+                DeviceRegister.parse(text, response.headers("Set-Cookie"))
             }
-            DeviceRegister.parse(text, response.headers("Set-Cookie"))
+        }
+        RequestScope.ensureActive()
+        val fromKlink = klink.getOrNull()
+        if (fromKlink != null) {
+            fromKlink
+        } else {
+            // klink 失败（HTTP 错误 / 空响应 / device_id=0）回退老接口，历史实机验证过可用。
+            val legacy = Request.Builder().url(DeviceRegister.url())
+            DeviceRegister.headers(body, device).forEach { (key, value) -> legacy.header(key, value) }
+            legacy.post(body.toRequestBody("application/octet-stream".toMediaType()))
+            RequestScope.execute(transport.newCall(legacy.build())) { response ->
+                val text = try { cloudResponse(response) } catch (_: EmptyAccountResponseException) {
+                    throw EmptyPlaybackResponseException("stage=register")
+                }
+                DeviceRegister.parse(text, response.headers("Set-Cookie"))
+            }
         }
     },
 ) {
@@ -208,6 +228,36 @@ class PlaybackDeviceSession(
                 null
             } ?: return failed()
         if (!validDevice(device)) return failed()
+        cdid = UUID.randomUUID().toString()
+        ready = toProfile(device)
+        return true
+    }
+
+    /**
+     * 切到指定画像重新注册，用于主源失败后的备份源取址（如红果 8662 → 番茄 1967）。
+     * 失败时回退游标，不破坏当前已就绪的身份。
+     */
+    @Synchronized
+    internal fun rotateTo(http: OkHttpClient, tag: String): Boolean {
+        if (Thread.currentThread().isInterrupted || imported) return false
+        val index = PlaybackDeviceProfiles.all.indexOfFirst { it.tag == tag }
+        if (index < 0) return false
+        val previousIndex = PlaybackDeviceProfiles.currentIndex()
+        PlaybackDeviceProfiles.selectForProbe(tag)
+        val device =
+            try {
+                register(http)
+            } catch (_: IOException) {
+                PlaybackDeviceProfiles.rewind(previousIndex)
+                return false
+            } ?: run {
+                PlaybackDeviceProfiles.rewind(previousIndex)
+                return false
+            }
+        if (!validDevice(device)) {
+            PlaybackDeviceProfiles.rewind(previousIndex)
+            return false
+        }
         cdid = UUID.randomUUID().toString()
         ready = toProfile(device)
         return true

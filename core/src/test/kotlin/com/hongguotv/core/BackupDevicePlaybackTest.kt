@@ -77,8 +77,46 @@ class BackupDevicePlaybackTest {
                 .streamLadderWithBackup("123")
         }
         assertTrue(error.allPlaybackModelsEmpty || error.detail == "stage=backup-devices-exhausted")
-        assertTrue("rotation must be bounded", registrations.get() <= BACKUP_DEVICE_ROUNDS)
+        // 额外一次是红果全部失败后切番茄备份源的重新注册，仍有界。
+        assertTrue("rotation must be bounded", registrations.get() <= BACKUP_DEVICE_ROUNDS + 1)
         assertTrue("at least primary device attempted", registrations.get() >= 1)
+    }
+
+    /** 主源全部失败后必须换番茄身份（aid=1967）重新注册，不能只换 Android 假机型。 */
+    @Test
+    fun backupSourceRegistersFanqieIdentityAfterHongguoFails() {
+        val tags = mutableListOf<String>()
+        val session = PlaybackDeviceSession {
+            tags += PlaybackDeviceProfiles.current().tag
+            DeviceRegister.Registered("333", "444")
+        }
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            response(chain.request(), "")
+        }.build()
+        assertThrows(EmptyPlaybackResponseException::class.java) {
+            ContentRepository(http = client, playbackSession = session).streamLadderWithBackup("123")
+        }
+        assertTrue("fanqie backup must be registered", tags.contains(PlaybackDeviceProfiles.fanqie74932.tag))
+    }
+
+    /** 备份切换后播放身份必须整体切到番茄，aid/package/channel 不得混用红果值。 */
+    @Test
+    fun rotateToFanqieKeepsProfileSelfConsistent() {
+        val session = PlaybackDeviceSession { DeviceRegister.Registered("333", "444") }
+        assertTrue(session.rotateTo(OkHttpClient(), PlaybackDeviceProfiles.fanqie74932.tag))
+        val identity = session.profile(OkHttpClient())
+        assertEquals(PlaybackDeviceProfiles.fanqie74932.tag, identity.profileTag)
+        val values = identity.values
+        assertEquals("1967", values["aid"])
+        assertEquals("com.dragon.read.next", values["package"])
+        assertEquals("huawei_store_1967", values["channel"])
+    }
+
+    /** 注册头 x-ss-dp 必须跟随画像 aid，不能写死红果的 8662。 */
+    @Test
+    fun registrationHeaderFollowsProfileAid() {
+        val headers = DeviceRegister.headers(ByteArray(0), mapOf("aid" to "1967"))
+        assertEquals("1967", headers["x-ss-dp"])
     }
 
     /** 业务错误码不应触发设备轮换：换设备也救不了业务拒绝，应立刻上抛。 */
