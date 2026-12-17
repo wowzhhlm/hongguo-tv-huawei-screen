@@ -3,6 +3,7 @@ package com.hongguotv.nativeapp
 
 import com.hongguotv.core.AppUpdate
 import com.hongguotv.core.AppUpdateSource
+import com.hongguotv.core.UpdateDownloadSources
 import com.hongguotv.core.UpdateFiles
 import okhttp3.Call
 import okhttp3.OkHttpClient
@@ -25,7 +26,6 @@ internal class GitHubUpdateSource : AppUpdateSource {
         const val REPOSITORY = "wowzhhlm/hongguo-tv-huawei-screen"
         const val RELEASES = "https://github.com/$REPOSITORY/releases"
         const val PACKAGE_NAME = "com.hongguotv.huawei.screen"
-        private const val MIRROR = "https://ghfast.top/"
 
         internal fun parseUpdate(text: String): AppUpdate {
             val json =
@@ -56,8 +56,8 @@ internal class GitHubUpdateSource : AppUpdateSource {
                 throw IOException("更新信息格式不正确")
             return AppUpdate(versionCode, versionName, minSdk, tag, name, size, sha, json.optString("notes").take(1500))
         }
-        private val HOSTS =
-            setOf("ghfast.top", "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com")
+        // 下载源直连优先、可用镜像兜底，与 core 的 UpdateDownloadSources 共用同一份白名单。
+        private val HOSTS = UpdateDownloadSources.hosts
     }
 
     private val http =
@@ -84,7 +84,7 @@ internal class GitHubUpdateSource : AppUpdateSource {
     /** 原站优先，镜像兜底；镜像只转发公开 Release 文件，不携带任何凭据。 */
     private fun <T> fromSources(origin: String, seconds: Long, action: (okhttp3.Response) -> T): T {
         var failure: IOException? = null
-        for (url in listOf(origin, MIRROR + origin)) {
+        for (url in UpdateDownloadSources.urls(origin)) {
             if (cancelled.get()) throw IOException("检查已取消")
             val call = http.newCall(request(url))
             call.timeout().timeout(seconds, TimeUnit.SECONDS)

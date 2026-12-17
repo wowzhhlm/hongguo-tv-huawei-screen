@@ -58,27 +58,36 @@ class AppUpdatesTest {
         }
     }
 
-    @Test fun metadataUsesAcceleratorFirst() {
+    @Test fun metadataUsesOriginFirst() {
         val urls = mutableListOf<String>()
         repository { url -> urls += url; json().toString().toByteArray() }.use {
             assertEquals(update(), it.latest())
         }
-        assertEquals(listOf(UpdateDownloadSources.MIRROR + AppUpdate.RELEASES + "/latest/download/update.json"), urls)
+        assertEquals(listOf(AppUpdate.RELEASES + "/latest/download/update.json"), urls)
     }
-    @Test fun malformedMirrorMetadataFallsBackToOrigin() {
+    @Test fun failedOriginFallsBackToMirrors() {
         val urls = mutableListOf<String>()
-        repository { url -> urls += url; if (urls.size == 1) "<html>error</html>".toByteArray() else json().toString().toByteArray() }.use {
+        repository { url -> urls += url; if (urls.size == 1) throw IOException("timeout") else json().toString().toByteArray() }.use {
             assertEquals(update(), it.latest())
         }
-        assertEquals(UpdateDownloadSources.urls(AppUpdate.RELEASES + "/latest/download/update.json"), urls)
+        val origin = AppUpdate.RELEASES + "/latest/download/update.json"
+        // 原站失败后按 urls() 顺序落到第一个镜像即停止；不能回退到已失效的 ghfast.top。
+        assertEquals(listOf(origin, UpdateDownloadSources.mirrors.first() + origin), urls)
+        assertFalse(urls.any { "ghfast.top" in it })
     }
-    @Test fun corruptMirrorApkFallsBackAndVerifiesOrigin() = withFile { file ->
+    @Test fun corruptOriginApkFallsBackAndVerifiesMirror() = withFile { file ->
         val urls = mutableListOf<String>()
         repository { url -> urls += url; if (urls.size == 1) ByteArray(bytes.size) else bytes }.use {
             it.download(update(), file) {}
         }
-        assertEquals(UpdateDownloadSources.urls(update().downloadUrl), urls)
+        assertEquals(2, urls.size)
         assertTrue(UpdateFiles.verify(file, update()))
+    }
+    @Test fun noRemovedHostInSources() {
+        val all = UpdateDownloadSources.urls(AppUpdate.RELEASES + "/latest/download/update.json")
+        assertFalse("ghfast.top 已停止解析，不得出现在下载源", all.any { "ghfast.top" in it })
+        assertTrue(UpdateDownloadSources.hosts.none { "ghfast" in it })
+        assertEquals(1 + UpdateDownloadSources.mirrors.size, all.size)
     }
     @Test fun failedMirrorRequestFallsBack() {
         var requests = 0

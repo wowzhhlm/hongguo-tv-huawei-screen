@@ -83,11 +83,24 @@ interface AppUpdateSource : java.io.Closeable {
     fun cancel()
 }
 
-/** Public release files only; never send credentials to the accelerator. */
-internal object UpdateDownloadSources {
-    const val MIRROR = "https://ghfast.top/"
-    fun urls(origin: String) = listOf(MIRROR + origin, origin)
-    val hosts = setOf("ghfast.top", "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com")
+/**
+ * Public release files only; never send credentials to the mirrors.
+ *
+ * 直连优先，镜像仅在前一源失败时兜底：ghfast.top 已于 2026-12 停止 DNS 解析
+ * （电视端报 unable to resolve host ghfast.top），从候选里移除；下面两个镜像
+ * 于 2026-12-17 实测对本项目公开 Release 返回 HTTP 200。任一源失败会快速降级，
+ * 所有源都失败时由调用方给出统一提示，避免把某一失效域名暴露给用户。
+ */
+object UpdateDownloadSources {
+    val mirrors = listOf("https://gh-proxy.net/", "https://gh-proxy.com/")
+    /** 兼容旧引用：其中一个可用镜像。 */
+    val MIRROR get() = mirrors.first()
+    fun urls(origin: String): List<String> = listOf(origin) + mirrors.map { it + origin }
+    val hosts =
+        setOf(
+            "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com",
+            "gh-proxy.net", "gh-proxy.com",
+        )
 }
 
 class AppUpdateRepository internal constructor(private val http: OkHttpClient, private val sdk: Int = 21) : AppUpdateSource {

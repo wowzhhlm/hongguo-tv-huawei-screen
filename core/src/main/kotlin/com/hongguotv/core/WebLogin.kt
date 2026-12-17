@@ -241,15 +241,27 @@ class WebLogin(http: OkHttpClient) {
         )
     }
 
+    /** 扫码引导使用的 App scheme：红果 / 抖音（字节同一 passport 体系）。 */
+    enum class QrApp(val deepLinkScheme: String) {
+        HONGGUO("dragon8662"),
+        DOUYIN("snssdk1128"),
+    }
+
     companion object {
-        /** Only wrap the official authorization URL belonging to this QR session. */
-        internal fun authorizationAppUrl(value: String, token: String): String {
+        /**
+         * Only wrap the official authorization URL belonging to this QR session.
+         *
+         * 二维码内容是字节 passport 的通用扫码页（服务端 JS 明确识别 aweme/trill/musical_ly
+         * 抖音系 UA），红果与抖音共用 passport 账号体系；因此同一二维码可引导用任一侧扫码确认，
+         * 确认后下发的 sessionid 即红果账号登录态。只更换 deeplink scheme，不触碰 token 与域名校验。
+         */
+        internal fun authorizationAppUrl(value: String, token: String, app: QrApp = QrApp.HONGGUO): String {
             val url = runCatching { value.toHttpUrl() }.getOrNull() ?: return ""
             if (value.length > 8192 || url.scheme != "https" || url.host != "reading.snssdk.com" ||
                 url.port != 443 || url.username.isNotEmpty() || url.password.isNotEmpty() ||
                 url.encodedPath != "/reading_offline/novelread/page/scan-code.html" ||
                 token.isBlank() || url.queryParameter("token") != token) return ""
-            return "dragon8662://webview?url=" + java.net.URLEncoder.encode(url.toString(), "UTF-8")
+            return app.deepLinkScheme + "://webview?url=" + java.net.URLEncoder.encode(url.toString(), "UTF-8")
         }
 
         const val BASE = "https://hongguoduanju.com"

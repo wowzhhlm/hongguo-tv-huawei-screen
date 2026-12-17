@@ -120,6 +120,36 @@ class RecommendationFeedTest {
     }
 
     @Test
+    fun verticalFlagIsReadFromOuterVideoDataWhenVideoListOmitsIt() {
+        // 2026-12-17 真机抓包：横竖屏标记在 video_data[].vertical，video_list[].vertical 常缺失。
+        fun feed(outerVertical: Any?, detailVertical: Any?): JSONObject {
+            val video = JSONObject().put("vid_index", 1).put("cover", "https://example.com/cover.jpg")
+            if (detailVertical != null) video.put("vertical", detailVertical)
+            val detail =
+                JSONObject()
+                    .put("series_id", "202")
+                    .put("series_title", "推荐作品202")
+                    .put("video_list", JSONArray().put(video))
+            val card = JSONObject().put("video_detail", detail)
+            if (outerVertical != null) card.put("vertical", outerVertical)
+            val cell =
+                JSONObject()
+                    .put("cell_data", JSONArray().put(JSONObject().put("video_data", JSONArray().put(card))))
+            val tab =
+                JSONObject().put("tab_type", 16)
+                    .put("cell_data", JSONArray().put(cell)).put("session_id", "test-page-session")
+            return JSONObject().put("code", 0)
+                .put("data", JSONObject().put("tab_item", JSONArray().put(tab)))
+        }
+        // 外层标记竖屏、video_list 缺失 → 必须识别为竖屏（旧实现取 video_list 会误判横屏）。
+        assertTrue(RecommendationFeed.parse(feed(true, null)).first.items.single().vertical)
+        // 外层标记横屏 → 识别为横屏。
+        assertFalse(RecommendationFeed.parse(feed(false, null)).first.items.single().vertical)
+        // 无外层标记时回退 video_detail.video_list 的标记。
+        assertTrue(RecommendationFeed.parse(feed(null, true)).first.items.single().vertical)
+    }
+
+    @Test
     fun countsTheRecommendationTabEvenWhenAnotherTabComesFirst() {
         val data = JSONObject(response())
         val tabs = data.getJSONObject("data").getJSONArray("tab_item")

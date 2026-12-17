@@ -400,8 +400,21 @@ class RecommendationFeed(
             return cleanUrl(candidates.firstOrNull { it.isNotBlank() }.orEmpty())
         }
 
-        /** 首集是否为竖屏画面；仅作为排序信号，不改变可播性判断。 */
-        private fun recommendationVertical(row: JSONObject): Boolean {
+        /**
+         * 首集是否为竖屏画面；仅作为排序信号，不改变可播性判断。
+         *
+         * 2026-12-17 抓包校正：推荐流真正的横竖屏标记在 `video_data[].vertical`
+         * （同批 15 false / 2 true），而 `video_list[].vertical` 几乎全为 null。旧实现只读
+         * `video_list` 并对缺失默认 false，等于把整页都判成横屏，横屏优先排序从未生效。
+         * 这里优先用卡片外层信号，再回退到 `video_detail.video_list`，并对「明确竖屏」才返回 true，
+         * 避免把缺字段的未知项误判为竖屏、反而挤掉真正的横屏。
+         */
+        private fun recommendationVertical(card: JSONObject, row: JSONObject): Boolean {
+            // 外层 video_data.vertical 是推荐流里唯一有区分度的信号。
+            if (card.has("vertical") && !card.isNull("vertical"))
+                return card.optBoolean("vertical", false)
+            if (row !== card && row.has("vertical") && !row.isNull("vertical"))
+                return row.optBoolean("vertical", false)
             val videos = row.optJSONArray("video_list")?.objects().orEmpty()
             val video =
                 videos.firstOrNull { it.optInt("vid_index", -1) == 1 } ?: videos.firstOrNull()
@@ -548,17 +561,18 @@ class RecommendationFeed(
             val session = tab.str("session_id")
             if (session.length > 4096 || session.any { it == '\r' || it == '\n' || it == '\u0000' })
                 throw IOException("推荐分页标记无效")
+            // Pair<原始 video_data 卡片, 解包后的 video_detail>：外层卡片保留横竖屏信号。
             val rows =
                 tab.optJSONArray("cell_data")?.objects().orEmpty().flatMap { cell ->
                     cell.optJSONArray("cell_data")?.objects().orEmpty().flatMap { card ->
-                        card.optJSONArray("video_data")?.objects().orEmpty().map {
-                            it.optJSONObject("video_detail") ?: it
+                        card.optJSONArray("video_data")?.objects().orEmpty().map { outer ->
+                            outer to (outer.optJSONObject("video_detail") ?: outer)
                         }
                     }
                 }
             val items =
                 rows
-                    .mapNotNull { row ->
+                    .mapNotNull { (outer, row) ->
                         val id = row.str("series_id").ifBlank { row.str("book_id") }
                         val title =
                             row.str("series_title")
@@ -580,14 +594,14 @@ class RecommendationFeed(
                                     row.optLong("followed_cnt", row.optLong("favorite_cnt", 0))
                                         .coerceAtLeast(0),
                                 plays = row.optLong("series_play_cnt", 0).coerceAtLeast(0),
-                                vertical = recommendationVertical(row),
+                                vertical = recommendationVertical(outer, row),
                             )
                     }
                     .distinctBy { it.id }
             if (items.isEmpty()) throw IOException("推荐未返回可播放的剧集，请刷新重试")
             val hints =
                 rows
-                    .mapNotNull { row ->
+                    .mapNotNull { (_, row) ->
                         val id = row.str("series_id").ifBlank { row.str("book_id") }
                         val first =
                             row.str("first_vid").ifBlank {

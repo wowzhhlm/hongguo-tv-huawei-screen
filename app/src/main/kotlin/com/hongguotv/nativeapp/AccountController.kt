@@ -459,13 +459,17 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         val signed = credentials != null
         val choices =
             if (signed) arrayOf("云端继续观看（最近 50 部）", "刷新账号和云端记录", "退出红果账号")
-            else arrayOf("使用红果 App 扫码登录", "手机号 + 验证码登录")
+            else arrayOf("抖音扫码登录（推荐）", "使用红果 App 扫码登录", "手机号 + 验证码登录")
         showDialog(
             AlertDialog.Builder(activity)
                 .setTitle(profile?.let { "红果账号 · ${it.nickname}" } ?: "红果账号（测试功能）")
                 .setItems(choices) { _, index ->
                     if (!signed) {
-                        if (index == 0) qrLogin() else phone()
+                        when (index) {
+                            0 -> qrLogin(WebLogin.QrApp.DOUYIN)
+                            1 -> qrLogin(WebLogin.QrApp.HONGGUO)
+                            else -> phone()
+                        }
                     } else
                         when (index) {
                             0 -> showHistory()
@@ -916,7 +920,8 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         )
     }
 
-    private fun qrLogin() {
+    private fun qrLogin(app: WebLogin.QrApp = WebLogin.QrApp.HONGGUO) {
+        val isDouyin = app == WebLogin.QrApp.DOUYIN
         val login = WebLogin(http)
         task(
             { login.qr() },
@@ -945,7 +950,11 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                         addView(image)
                         addView(
                             android.widget.TextView(activity).apply {
-                                text = "用手机红果 App：我的 → 右上角菜单 → 扫一扫\n扫码后请在手机确认登录\n\n鸿蒙 6 若提示“暂不支持该二维码”，请点下方“手机号登录”"
+                                text =
+                                    if (isDouyin)
+                                        "用手机抖音 App：消息页右上角「+」→ 扫一扫\n扫码后请在手机点「确认登录」\n\n抖音与红果是同一账号，登录后同步观看历史与收藏。\n若抖音提示无法识别，请返回改用「红果 App 扫码」或手机号登录。"
+                                    else
+                                        "用手机红果 App：我的 → 右上角菜单 → 扫一扫\n扫码后请在手机确认登录\n\n鸿蒙 6 若提示“暂不支持该二维码”，请点下方“手机号登录”"
                                 textSize = 18f
                                 gravity = android.view.Gravity.CENTER
                                 setPadding(0, 12, 0, 0)
@@ -954,7 +963,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                     }
                 showDialog(
                     AlertDialog.Builder(activity)
-                        .setTitle("红果官方扫码登录")
+                        .setTitle(if (isDouyin) "抖音扫码登录（红果账号）" else "红果官方扫码登录")
                         .setView(panel)
                         .setNegativeButton("取消", null)
                 )
@@ -990,8 +999,8 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                         showDialog(
                             AlertDialog.Builder(activity)
                                 .setTitle("二维码已过期")
-                                .setMessage("请刷新二维码，再用手机红果 App 扫码确认。")
-                                .setPositiveButton("刷新二维码") { _, _ -> qrLogin() }
+                                .setMessage(if (isDouyin) "请刷新二维码，再用手机抖音 App 扫码确认。" else "请刷新二维码，再用手机红果 App 扫码确认。")
+                                .setPositiveButton("刷新二维码") { _, _ -> qrLogin(app) }
                                 .setNegativeButton("取消", null)
                         )
                         return
@@ -1019,7 +1028,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                                                         .setTitle("登录状态保存失败")
                                                         .setMessage(safeError(failure))
                                                         .setPositiveButton("重新扫码") { _, _ ->
-                                                            qrLogin()
+                                                            qrLogin(app)
                                                         }
                                                         .setNegativeButton("返回账号页") { _, _ ->
                                                             show()
@@ -1036,7 +1045,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                                         AlertDialog.Builder(activity)
                                             .setTitle("扫码登录未完成")
                                             .setMessage("$status\n\n若手机提示“暂不支持该二维码”，请改用手机号验证码登录。")
-                                            .setPositiveButton("重新扫码") { _, _ -> qrLogin() }
+                                            .setPositiveButton("重新扫码") { _, _ -> qrLogin(app) }
                                             .setNeutralButton("手机号登录") { _, _ -> phone() }
                                             .setNegativeButton("返回账号页") { _, _ -> show() }
                                     )
