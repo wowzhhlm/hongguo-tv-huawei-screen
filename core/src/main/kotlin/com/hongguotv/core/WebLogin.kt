@@ -241,10 +241,14 @@ class WebLogin(http: OkHttpClient) {
         )
     }
 
-    /** 扫码引导使用的 App scheme：红果 / 抖音（字节同一 passport 体系）。 */
+    /**
+     * 扫码引导使用的 App scheme：红果 / 抖音（字节同一 passport 体系）。
+     * 鸿蒙原生抖音沿用 iOS 侧 `aweme://webview/?url=`；Android 侧的 `snssdk1128://`
+     * 在鸿蒙 6/7 上被识别为红果授权码，反而提示「请用红果 App 扫码」。
+     */
     enum class QrApp(val deepLinkScheme: String) {
         HONGGUO("dragon8662"),
-        DOUYIN("snssdk1128"),
+        DOUYIN("aweme"),
     }
 
     companion object {
@@ -261,7 +265,7 @@ class WebLogin(http: OkHttpClient) {
                 url.port != 443 || url.username.isNotEmpty() || url.password.isNotEmpty() ||
                 url.encodedPath != "/reading_offline/novelread/page/scan-code.html" ||
                 token.isBlank() || url.queryParameter("token") != token) return ""
-            return app.deepLinkScheme + "://webview?url=" + java.net.URLEncoder.encode(url.toString(), "UTF-8")
+            return app.deepLinkScheme + "://webview/?url=" + java.net.URLEncoder.encode(url.toString(), "UTF-8")
         }
 
         const val BASE = "https://hongguoduanju.com"

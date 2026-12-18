@@ -158,7 +158,7 @@ class PhoneConsoleTest {
                     return JSONObject(future.get())
                 }
                 val qr = request("""{"action":"loginQr"}""")
-                assertTrue(qr.getString("appUrl").startsWith("dragon8662://webview?url="))
+                assertTrue(qr.getString("appUrl").startsWith("dragon8662://webview/?url="))
                 assertFalse(qr.toString().contains("synthetic"))
                 assertTrue(request("""{"action":"loginPoll"}""").getBoolean("pending"))
                 request("""{"action":"loginPoll"}""")

@@ -9,7 +9,7 @@ class WebLoginTest {
     @org.junit.Test fun appAuthorizationOnlyWrapsOfficialSessionUrl() {
         val url = "https://reading.snssdk.com/reading_offline/novelread/page/scan-code.html?token=test-token&qr_source_aid=513755"
         val link = WebLogin.authorizationAppUrl(url, "test-token")
-        org.junit.Assert.assertTrue(link.startsWith("dragon8662://webview?url="))
+        org.junit.Assert.assertTrue(link.startsWith("dragon8662://webview/?url="))
         org.junit.Assert.assertEquals(url, java.net.URLDecoder.decode(link.substringAfter("url="), "UTF-8"))
         listOf(url.replace("https:", "http:"), url.replace("reading.snssdk.com", "evil.example"), url.replace("scan-code.html", "other.html"), url.replace("test-token", "another"), url.replace("reading.snssdk.com", "user@reading.snssdk.com")).forEach {
             org.junit.Assert.assertEquals("", WebLogin.authorizationAppUrl(it, "test-token"))
@@ -19,7 +19,7 @@ class WebLoginTest {
     @org.junit.Test fun douyinAuthorizationUsesDouyinSchemeWithSameOfficialUrl() {
         val url = "https://reading.snssdk.com/reading_offline/novelread/page/scan-code.html?token=test-token&qr_source_aid=513755"
         val link = WebLogin.authorizationAppUrl(url, "test-token", WebLogin.QrApp.DOUYIN)
-        org.junit.Assert.assertTrue(link.startsWith("snssdk1128://webview?url="))
+        org.junit.Assert.assertTrue(link.startsWith("aweme://webview/?url="))
         // 两种 scheme 承载同一个官方授权地址，确认后由同一 passport 会话下发登录态。
         org.junit.Assert.assertEquals(url, java.net.URLDecoder.decode(link.substringAfter("url="), "UTF-8"))
         // 抖音引导同样执行域名/token 白名单校验，不能放行伪造地址。

@@ -733,11 +733,14 @@ constructor(
             values.putAll(
                 linkedMapOf(
                     "query" to keyword,
-                    "count" to "20",
+                    // 2026-12-18 桌面版 1.2.24 实抓协议：tab_name/search_source/count 必带。
+                    "tab_name" to "feed",
+                    "search_source" to "1",
+                    "count" to "0",
                     "offset" to ((page - 1) * 20).toString(),
                     "tab_type" to type.searchTab.toString(),
                     "bookshelf_search_plan" to "4",
-                    "use_correct" to "true",
+                    "use_correct" to "false",
                     "user_is_login" to "0",
                 )
             )
@@ -780,7 +783,7 @@ constructor(
                         continue
                     }
                 }
-                throw SearchUnavailableException("搜索服务返回空内容，请稍后重试；这不一定是电视网络故障")
+                break
             }
             // 与官网搜索共用同一解析器：高亮标题去标签、id 校验、has_more 多形态、
             // 以及无匹配词时的关键词过滤都只有一份口径，避免「有些词搜出来是空的」。
@@ -792,7 +795,60 @@ constructor(
             }
             return CatalogPage(parsed.items, parsed.hasMore && page < 100)
         }
+        // App 搜索接口被节点风控回空正文时，改用官网同源的联想接口。它返回完整 video_data
+        // （series_id / 标题 / 封面 / 集数），可复用同一解析器，保证用户仍能搜到剧。
+        websiteSearchFallback(keyword, type, page)?.let { return it }
         throw SearchUnavailableException("搜索服务返回空内容，请稍后重试；这不一定是电视网络故障")
+    }
+
+    /**
+     * 官网联想接口兜底：把 `suggest_list[].video_data` 组装成 `search/tab` 同形响应，
+     * 复用 [SearchPayload.parse] 的清洗与关键词排序口径。联想接口只有第一页。
+     */
+    private fun websiteSearchFallback(keyword: String, type: ContentType, page: Int): CatalogPage? {
+        if (page != 1) return null
+        // 参考桌面版：完整剧名（含冒号季标）先用主标题再补一次，保留同一剧集家族的季。
+        val mainTitle = keyword.split(Regex("[:：]"), limit = 2).first().trim()
+        val queries = linkedSetOf(keyword).apply { if (mainTitle.length >= 2 && mainTitle != keyword) add(mainTitle) }
+        val cells = JSONArray()
+        for (query in queries) {
+            val raw =
+                runCatching {
+                    text(
+                        "$site/incent_resource/suggestion?app_id=8662&web_id=$suggestionWebId" +
+                            "&query=${Signer.encode(query)}&count=20",
+                    )
+                }.getOrNull() ?: continue
+            val rows = runCatching { JSONObject(raw).optJSONArray("suggest_list") }.getOrNull() ?: continue
+            for (row in rows.objects()) {
+                val video = row.optJSONObject("video_data") ?: continue
+                val id = video.str("series_id")
+                if (!id.matches(Regex("[0-9]{1,30}"))) continue
+                if (video.str("series_title").isBlank()) video.put("series_title", row.str("name"))
+                cells.put(JSONObject().put("video_data", video))
+            }
+        }
+        if (cells.length() == 0) return null
+        val body =
+            JSONObject()
+                .put("code", 0)
+                .put(
+                    "data",
+                    JSONObject().put(
+                        "search_tabs",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("tab_type", type.searchTab)
+                                .put("data", cells)
+                                .put("has_more", false),
+                        ),
+                    ),
+                ).toString()
+        // 主标题过滤能同时保留精确命中与其他季；完整剧名只在没有冒号时使用。
+        val rankKeyword = if (queries.size > 1) mainTitle else keyword
+        val parsed = runCatching { SearchPayload.parse(body, type, rankKeyword) }.getOrNull() ?: return null
+        if (parsed.items.isEmpty()) return null
+        return CatalogPage(parsed.items, false)
     }
 
     /** 搜索只认红果（aid=8662）身份；当前若停留在番茄备份源，先切回红果画像。 */

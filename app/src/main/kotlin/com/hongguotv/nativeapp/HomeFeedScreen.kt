@@ -1108,7 +1108,7 @@ internal class HomeFeedScreen(
                             error.message.orEmpty().replace(Regex("https?://\\S+"), "[地址]").take(90)
                         if (error is NoNewRecommendationsException) {
                             exhaustedCursors += requestedCursor
-                            status.text = "推荐接口未返回新作品 · 最近已去重 ${error.rememberedCount} 部\n可稍后换一批，或切换漫剧、真人剧继续发现"
+                            status.text = "推荐接口未返回新作品 · 最近已去重 ${error.rememberedCount} 部\n请点上方「换一批」重置去重，或切换漫剧、真人剧继续发现"
                         } else if (recoverTrial && trialRecoveryBudget.attempts > 0) {
                             diagnosticDetail(error)?.take(640)?.let {
                                 android.util.Log.i("HongguoTV", "Home playback recovery exhausted: $it")

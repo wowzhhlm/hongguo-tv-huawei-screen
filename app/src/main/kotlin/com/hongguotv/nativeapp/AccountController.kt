@@ -945,21 +945,22 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         task(
             { login.qr(app) },
             { qr ->
-                // 优先把 App 深链（dragon8662:// / snssdk1128://webview?url=…）编成二维码：
-                // 手机扫码后由对应 App 自己的 WebView 打开扫码页，才会带上页面要求的 App UA
-                // （红果为 `novelread_lynx`）。直接编码 https 页面时，鸿蒙 6 扫码会落到不带该
-                // 标识的容器里，页面永远停在「请打开红果短剧 App 扫一扫」。
-                val bitmap =
-                    qr.appUrl.takeIf { it.isNotBlank() }?.let(::qrBitmap)
-                        ?: android.graphics.BitmapFactory.decodeByteArray(qr.image, 0, qr.image.size)
-                if (bitmap == null) {
+                // 默认显示服务端原始二维码（https 授权页）：鸿蒙 7 的红果/抖音「扫一扫」会把
+                // 自家域名链接交给自身 WebView，从而带上页面要求的 App UA。自定义深链二维码
+                // 在部分客户端被判为「不支持当前二维码」，故仅作为可切换的备用格式。
+                val serverBitmap =
+                    runCatching {
+                        android.graphics.BitmapFactory.decodeByteArray(qr.image, 0, qr.image.size)
+                    }.getOrNull()
+                val deepBitmap = qr.appUrl.takeIf { it.isNotBlank() }?.let(::qrBitmap)
+                if (serverBitmap == null && deepBitmap == null) {
                     toast("登录二维码无法显示，请重试")
                     return@task
                 }
                 val size = (300 * activity.resources.displayMetrics.density).toInt()
                 val image =
                     android.widget.ImageView(activity).apply {
-                        setImageBitmap(bitmap)
+                        setImageBitmap(serverBitmap ?: deepBitmap)
                         adjustViewBounds = true
                         setBackgroundColor(android.graphics.Color.WHITE)
                         layoutParams =
@@ -967,18 +968,29 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                                 gravity = android.view.Gravity.CENTER_HORIZONTAL
                             }
                     }
+                val toggle =
+                    android.widget.Button(activity).apply {
+                        text = "切换为 App 深链二维码"
+                        isEnabled = deepBitmap != null && serverBitmap != null
+                        setOnClickListener {
+                            val deep = text == "切换为 App 深链二维码"
+                            image.setImageBitmap(if (deep) deepBitmap else serverBitmap)
+                            text = if (deep) "切换为官网二维码" else "切换为 App 深链二维码"
+                        }
+                    }
                 val panel =
                     android.widget.LinearLayout(activity).apply {
                         orientation = android.widget.LinearLayout.VERTICAL
                         setPadding(24, 16, 24, 16)
                         addView(image)
+                        addView(toggle)
                         addView(
                             android.widget.TextView(activity).apply {
                                 text =
                                     if (isDouyin)
-                                        "用手机抖音 App：消息页右上角「+」→ 扫一扫\n扫码后请在手机点「确认登录」\n\n若抖音显示「请打开红果短剧 App 扫一扫」，说明当前鸿蒙版抖音不识别红果授权码，请返回改用「红果 App 扫码」或手机号登录。"
+                                        "用手机抖音 App：消息页右上角「+」→ 扫一扫（不要用系统相机）\n扫码后请在手机点「确认登录」\n\n若提示「请用红果 App 扫码」，点上方按钮换成 App 深链二维码再试；仍不行请返回改用「红果 App 扫码」或手机号登录。"
                                     else
-                                        "用手机红果 App：「我的」右上角「扫一扫」\n扫码后请在手机点「确认登录」\n\n若鸿蒙 6 仍提示「请打开红果短剧 App 扫一扫」，请返回改用「手机号 + 验证码登录」"
+                                        "用手机红果 App：「我的」右上角「扫一扫」（不要用系统相机）\n扫码后请在手机点「确认登录」\n\n若提示「不支持当前二维码」，点上方按钮换成 App 深链二维码再试；仍不行请返回改用「手机号 + 验证码登录」"
                                 textSize = 18f
                                 gravity = android.view.Gravity.CENTER
                                 setPadding(0, 12, 0, 0)

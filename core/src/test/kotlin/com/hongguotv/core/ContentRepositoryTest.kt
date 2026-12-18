@@ -1288,8 +1288,77 @@ class ContentRepositoryTest {
         var calls = 0
         val repo = repository { calls++; "" }
         val error = assertThrows(SearchUnavailableException::class.java) { repo.search("测试") }
-        assertEquals(2, calls)
+        // 两次 App 搜索空正文 + 一次官网联想兜底也为空。
+        assertEquals(3, calls)
         assertTrue(error.message!!.contains("搜索服务返回空内容"))
+    }
+
+    @Test
+    fun blankSearchFallsBackToWebsiteSuggestionResults() {
+        var searchCalls = 0
+        var suggestCalls = 0
+        val repo = repository { request ->
+            when (request.url.encodedPath) {
+                "/reading/bookapi/search/tab/v" -> {
+                    searchCalls++
+                    ""
+                }
+                "/incent_resource/suggestion" -> {
+                    suggestCalls++
+                    JSONObject()
+                        .put(
+                            "suggest_list",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("name", "测试剧集")
+                                    .put(
+                                        "video_data",
+                                        JSONObject()
+                                            .put("series_id", "777")
+                                            .put("series_title", "测试剧集")
+                                            .put("episode_cnt", 12),
+                                    ),
+                            ),
+                        ).toString()
+                }
+                else -> ""
+            }
+        }
+        val page = repo.search("测试")
+        assertEquals(2, searchCalls)
+        assertEquals(1, suggestCalls)
+        assertEquals("777", page.items.single().id)
+        assertFalse(page.hasMore)
+    }
+
+    @Test
+    fun websiteFallbackAlsoSearchesMainTitleBeforeColon() {
+        val queries = mutableListOf<String>()
+        fun suggestionRow(id: String, title: String) =
+            JSONObject()
+                .put("name", title)
+                .put("video_data", JSONObject().put("series_id", id).put("series_title", title))
+        val repo = repository { request ->
+            when (request.url.encodedPath) {
+                "/reading/bookapi/search/tab/v" -> ""
+                "/incent_resource/suggestion" -> {
+                    val query = request.url.queryParameter("query").orEmpty()
+                    queries += query
+                    val rows =
+                        if (query.contains("造化仙鼎"))
+                            JSONArray().put(suggestionRow("888", "凡人修仙：我有一尊造化仙鼎"))
+                        else
+                            JSONArray()
+                                .put(suggestionRow("888", "凡人修仙：我有一尊造化仙鼎"))
+                                .put(suggestionRow("889", "凡人修仙：我有一尊造化仙鼎第二季"))
+                    JSONObject().put("suggest_list", rows).toString()
+                }
+                else -> ""
+            }
+        }
+        val page = repo.search("凡人修仙：我有一尊造化仙鼎")
+        assertEquals(listOf("凡人修仙：我有一尊造化仙鼎", "凡人修仙"), queries)
+        assertEquals(listOf("888", "889"), page.items.map { it.id })
     }
 
     @Test
