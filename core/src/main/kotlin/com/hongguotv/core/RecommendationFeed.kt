@@ -153,13 +153,8 @@ class RecommendationFeed(
     private val cursor: RecommendationCursor = RecommendationCursor(),
     private val category: DramaCategory? = null,
     private val playbackSession: PlaybackDeviceSession? = null,
-    /** 首页推荐 tab 类型：16=推荐流（现状），26=漫剧流（桌面版同款）。 */
+    /** 首页推荐 tab 类型：16=推荐流，36=漫剧，39=真人剧（与桌面版 tab 列表一致）。 */
     private val tabType: String = "16",
-    /**
-     * 桌面版 v1.2.38 推荐流实抓：带 `is_horizontal_screen=false` 时服务端只推横屏内容，
-     * 不带该参数时服务端按默认返回大量竖屏短剧。TV 大屏应与桌面版一致，默认开启。
-     */
-    private val horizontalScreen: Boolean = true,
 ) {
     private val accountHttp =
         http.newBuilder().followRedirects(false).followSslRedirects(false).build()
@@ -385,9 +380,11 @@ class RecommendationFeed(
         out["bottom_tab_type"] = "7"
         out["landing_bottom_tab_type"] = "7"
         out["last_session_video_tab_type"] = tabType
-        // 桌面版 v1.2.38 推荐流实抓参数：过滤竖屏内容，只推横屏；并补齐 stream_count /
-        // video_type_preferences_str / has_video_cache 等桌面版同款字段，与服务端返回一致。
-        out["is_horizontal_screen"] = if (horizontalScreen) "false" else "true"
+        // 桌面版 v1.2.38 推荐流实抓参数：固定带 is_horizontal_screen=false，并补齐
+        // stream_count / video_type_preferences_str / has_video_cache 等桌面版同款字段。
+        // 内容横竖由注册画像（feed 专用 xiaomi14-73932 身份）与 tab 模板决定，不是开关：
+        // 抓包已确认换画像即换内容类型，因此这里删除了原先误留的 horizontalScreen 死参数。
+        out["is_horizontal_screen"] = "false"
         out["stream_count"] = "[{\"scene\":\"1\",\"StreamCount\":1,\"StreamType\":\"1\"}]"
         out["video_type_preferences_str"] = "[]"
         out["has_video_cache"] = "false"

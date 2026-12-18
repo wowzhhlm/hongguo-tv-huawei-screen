@@ -90,6 +90,13 @@ fun main(args: Array<String>) {
         feedProbe(args.getOrNull(at + 1) ?: "16")
         return
     }
+    if (args.contains("--feed-login")) {
+        val at = args.indexOf("--feed-login")
+        val har = args.getOrNull(at + 1)?.takeIf { !it.startsWith("--") }
+            ?: "C:/Users/wowzh/Desktop/HttpShark12-3_18_49_42.har"
+        feedLoginProbe(har)
+        return
+    }
     if (args.contains("--model-probe")) {
         modelProbe(args)
         return
@@ -2891,6 +2898,108 @@ private fun feedSeriesScan(repo: ContentRepository, args: Array<String>) {
  * 失败项会同时打印上游是否给出了分集、模型里有哪些编码，便于区分「上游无源」与「解析过滤」。
  */
 /** 真实注册身份的首页推荐逐页诊断：核对与手机端一致的条数、字段与续页游标。 */
+/**
+ * 登录态推荐流对照：复用抓包（HAR 或 mitm 代理写出的 cap.jsonl）里的登录 Cookie，
+ * 走推荐流专用画像（xiaomi14-73932），校验 TV 端推荐请求在登录态下与桌面抓包一致
+ * （全横屏、非 110 回退）。不打印凭据。
+ */
+private fun feedLoginProbe(capturePath: String) {
+    val file = java.io.File(capturePath)
+    var cookie = ""
+    var cookieKeys = emptyList<String>()
+    var capturedUrl = ""
+    if (file.readText().trimStart().startsWith("{\"log\"")) {
+        val root = org.json.JSONObject(file.readText())
+        val entries = root.getJSONObject("log").getJSONArray("entries")
+        for (i in 0 until entries.length()) {
+            val request = entries.optJSONObject(i)?.optJSONObject("request") ?: continue
+            val url = request.optString("url")
+            if (!url.contains("/reading/bookapi/bookmall/")) continue
+            val headers = request.optJSONArray("headers") ?: continue
+            for (h in 0 until headers.length()) {
+                val row = headers.optJSONObject(h) ?: continue
+                if (row.optString("name").equals("cookie", ignoreCase = true)) {
+                    cookie = row.optString("value")
+                }
+            }
+            if (cookie.isNotBlank()) {
+                capturedUrl = url.substringBefore('?')
+                break
+            }
+        }
+    } else {
+        for (line in file.readLines()) {
+            if (line.isBlank()) continue
+            val entry = runCatching { org.json.JSONObject(line) }.getOrNull() ?: continue
+            val target = entry.optString("target")
+            if (!target.contains("/bookapi/bookmall/")) continue
+            val headers = entry.optJSONObject("req_headers") ?: continue
+            val value = headers.keys().asSequence()
+                .firstOrNull { it.equals("cookie", ignoreCase = true) }
+                ?.let { headers.optString(it) }
+                .orEmpty()
+            if (value.isNotBlank()) {
+                cookie = value
+                capturedUrl = target.substringBefore('?')
+                break
+            }
+        }
+    }
+    if (cookie.isNotBlank()) {
+        cookieKeys = cookie.split(";").map { it.trim().substringBefore("=") }.filter { it.isNotBlank() }
+    }
+    println(
+        "feed-login capture; cookiePresent=${cookie.isNotBlank()}; keys=${cookieKeys.size}; " +
+            "endpoint=${capturedUrl.substringAfter("/bookapi/", "")}"
+    )
+    if (cookie.isBlank()) {
+        println("feed-login abort; 抓包中没有带 Cookie 的推荐流请求")
+        return
+    }
+    val http =
+        OkHttpClient.Builder()
+            .dns(DohDns.DEFAULT)
+            .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .callTimeout(45, java.util.concurrent.TimeUnit.SECONDS)
+            .cookieJar(MemoryCookies())
+            .build()
+    val session = PlaybackDeviceSession.forFeedProfile("xiaomi14-73932")
+    val cursor = RecommendationCursor()
+    val feed =
+        RecommendationFeed(
+            http,
+            account = AccountCredentials(cookie),
+            cursor = cursor,
+            playbackSession = session,
+            tabType = "16",
+        )
+    try {
+        for (p in 1..3) {
+            val page = feed.page(p)
+            val vertical = page.items.count { it.vertical }
+            println(
+                "feed-login page=$p items=${page.items.size} vertical=$vertical " +
+                    "horizontal=${page.items.size - vertical} hasMore=${page.hasMore} " +
+                    "unsignedFallback=${cursor.unsignedFallback} " +
+                    "flow=${cursor.cellFlow?.let { "${it.cellId}/${it.planId}" }} nextOffset=${cursor.offset}"
+            )
+            println(
+                "  titles=" +
+                    page.items.take(4).joinToString(" | ") {
+                        it.title.take(18) + if (it.vertical) " [V]" else " [H]"
+                    }
+            )
+            if (!page.hasMore) break
+        }
+    } catch (e: Exception) {
+        println("feed-login failed: ${e::class.java.simpleName}: ${e.message}")
+    } finally {
+        http.connectionPool.evictAll()
+        http.dispatcher.executorService.shutdown()
+    }
+}
+
 private fun feedProbe(tabType: String = "16") {
     val http =
         OkHttpClient.Builder()

@@ -3,6 +3,7 @@ package com.hongguotv.nativeapp
 
 import com.hongguotv.core.AppUpdate
 import com.hongguotv.core.AppUpdateSource
+import com.hongguotv.core.DohDns
 import com.hongguotv.core.UpdateDownloadSources
 import com.hongguotv.core.UpdateFiles
 import okhttp3.Call
@@ -66,6 +67,7 @@ internal class GitHubUpdateSource : AppUpdateSource {
 
     private val http =
         OkHttpClient.Builder()
+            .dns(DohDns.DEFAULT)
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .callTimeout(5, TimeUnit.MINUTES)

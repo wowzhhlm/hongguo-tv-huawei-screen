@@ -203,7 +203,10 @@ class Library(context: Context) {
     fun history(): List<WatchProgress> = state().history()
 
     /** TV 推荐排序用的本地偏好快照：历史、收藏、追剧与已看/隐藏记录，不区分是否登录。 */
-    fun feedPreference(now: Long = System.currentTimeMillis()): TvFeedRanker.Preference {
+    fun feedPreference(
+        now: Long = System.currentTimeMillis(),
+        category: DramaCategory? = null,
+    ): TvFeedRanker.Preference {
         val current = state()
         return TvFeedRanker.preference(
             history = current.history(),
@@ -212,7 +215,7 @@ class Library(context: Context) {
             watched = current.watched(),
             hidden = current.hidden(),
             now = now,
-        ).copy(hideVertical = viewing.hideVerticalFeed)
+        ).copy(hideVertical = viewing.hideVerticalFeed && TvFeedRanker.appliesHideVertical(category))
     }
 
     fun progress(id: String): WatchProgress? = state().progress(id)

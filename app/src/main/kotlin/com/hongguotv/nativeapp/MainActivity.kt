@@ -1220,8 +1220,8 @@ class MainActivity : Activity() {
                         focusEpisodesOnDetail = true
                         openDetail(series, resume = true, fromHome = true)
                     },
-                    rankRecommendations = { items ->
-                        TvFeedRanker.rank(items, library.feedPreference())
+                    rankRecommendations = { items, category ->
+                        TvFeedRanker.rank(items, library.feedPreference(category = category))
                     },
                 )
             homeFeed = feed

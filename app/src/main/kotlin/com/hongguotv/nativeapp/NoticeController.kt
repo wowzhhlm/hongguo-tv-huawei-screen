@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import com.hongguotv.core.AppNotice
 import com.hongguotv.core.AppNotices
+import com.hongguotv.core.DohDns
 import com.hongguotv.core.UpdateDownloadSources
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -22,12 +23,14 @@ import okhttp3.OkHttpClient
 class NoticeController(
     private val activity: Activity,
     private val versionCode: Long = BuildConfig.VERSION_CODE.toLong(),
+    private val fetchNotices: (OkHttpClient) -> String = { AppNotices.fetch(it, NoticeUrls.urls, timeoutSeconds = 12) },
     private val idle: () -> Boolean,
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     private val prefs = activity.getSharedPreferences("app_notices", Activity.MODE_PRIVATE)
     private val http = OkHttpClient.Builder()
+        .dns(DohDns.DEFAULT)
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
         .callTimeout(20, TimeUnit.SECONDS)
@@ -36,6 +39,7 @@ class NoticeController(
     @Volatile private var busy = false
     private var dialog: AlertDialog? = null
     private var pendingId: String? = null
+    private var pendingForce = false
 
     private val poll = object : Runnable {
         override fun run() {
@@ -54,13 +58,21 @@ class NoticeController(
     fun pause() {
         active = false
         main.removeCallbacks(poll)
-        dialog?.let { if (it.isShowing) it.dismiss() }
-        dialog = null
-        pendingId = null
+        // 强公告不因切后台而消失；只有普通公告随生命周期收起，destroy 时再统一释放窗口。
+        if (!pendingForce) {
+            dialog?.let { if (it.isShowing) it.dismiss() }
+            dialog = null
+            pendingId = null
+        }
     }
 
     fun destroy() {
-        pause()
+        active = false
+        main.removeCallbacks(poll)
+        dialog?.let { if (it.isShowing) it.dismiss() }
+        dialog = null
+        pendingId = null
+        pendingForce = false
         worker.shutdownNow()
         http.connectionPool.evictAll()
         http.dispatcher.executorService.shutdown()
@@ -80,7 +92,9 @@ class NoticeController(
         if (cached != null && showNext(cached)) return
         val now = System.currentTimeMillis()
         val last = prefs.getLong("last_fetch", 0L)
-        if (cached == null || now - last >= FETCH_INTERVAL_MS || now < last) fetch()
+        // 首次拉取（last==0）后，无论有没有缓存都受 FETCH_INTERVAL_MS 约束：
+        // 无缓存且拉取失败时不能每轮 poll（15 秒）重试，否则会持续打 origin + 镜像。
+        if (last == 0L || now - last >= FETCH_INTERVAL_MS || now < last) fetch()
     }
 
     private fun showNext(raw: String): Boolean {
@@ -92,17 +106,29 @@ class NoticeController(
             .setTitle(notice.title)
             .setMessage(notice.body)
             .setPositiveButton("知道了") { _, _ -> markSeen(notice.id) }
-        if (!notice.force) builder.setNegativeButton("关闭", null).setCancelable(true)
+            .setCancelable(!notice.force)
+        if (!notice.force) builder.setNegativeButton("关闭", null)
         val next = builder.create()
+        // 强公告不可通过返回键、点击外部或切后台关闭；普通公告保持原有关闭方式。
+        next.setCancelable(!notice.force)
+        next.setCanceledOnTouchOutside(!notice.force)
         dialog = next
         pendingId = notice.id
+        pendingForce = notice.force
         next.setOnDismissListener {
             if (dialog === next) {
                 dialog = null
                 pendingId = null
+                pendingForce = false
             }
-            if (notice.force && !seen().contains(notice.id)) {
-                // 强公告不可取消：按钮点击已标记；若被系统关闭则下一次仍会提示。
+            when {
+                // 普通公告无论点「关闭」还是返回键收起都记为已读，否则下一轮 poll 会再次弹出同一条。
+                !notice.force && !seen().contains(notice.id) -> markSeen(notice.id)
+                // 强公告只允许正按钮记为已读；若被系统强制关闭（如 Activity 销毁），15 秒后重新提示。
+                notice.force && !seen().contains(notice.id) && active -> {
+                    main.removeCallbacks(poll)
+                    main.postDelayed(poll, 15_000)
+                }
             }
         }
         next.show()
@@ -114,7 +140,7 @@ class NoticeController(
         worker.execute {
             val now = System.currentTimeMillis()
             try {
-                val raw = AppNotices.fetch(http, NoticeUrls.urls, timeoutSeconds = 12)
+                val raw = fetchNotices(http)
                 AppNotices.parse(raw)
                 prefs.edit().putString("raw", raw).putLong("last_fetch", now).apply()
                 main.post {

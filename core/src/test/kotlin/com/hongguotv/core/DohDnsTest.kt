@@ -4,6 +4,7 @@ package com.hongguotv.core
 import java.net.InetAddress
 import java.net.UnknownHostException
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
@@ -66,5 +67,27 @@ class DohDnsTest {
         assertEquals(2, parsed.size)
         assertEquals("1.2.3.4", parsed[0].hostAddress)
         assertEquals("2001:db8:0:0:0:0:0:1", parsed[1].hostAddress)
+    }
+
+    @Test fun dohQueriesBothAAndAaaaRecords() {
+        val urls = DohDns.dohQueryUrls("doh.pub")
+        assertEquals(2, urls.size)
+        assertTrue(urls[0].endsWith("&type=A"))
+        assertTrue(urls[1].endsWith("&type=AAAA"))
+    }
+
+    @Test fun fixedIpSeedsTakeOverWhenSystemAndDohBothFail() {
+        var dohCalls = 0
+        val dns = DohDns(
+            system = { throw UnknownHostException("blocked") },
+            doh = { dohCalls++; emptyList() },
+            clock = { 1000L },
+        )
+        val result = dns.lookup("github.com")
+        assertTrue(result.any { it.hostAddress == "140.82.112.3" })
+        assertTrue(DohDns.seedAddresses("doh.pub").any { it.hostAddress == "1.12.12.12" })
+        // 命中种子缓存后不再重复走 DoH。
+        dns.lookup("github.com")
+        assertEquals(1, dohCalls)
     }
 }

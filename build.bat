@@ -21,6 +21,9 @@ set "ANDROID_SDK_ROOT=%TOOLS%\android-sdk"
 set "GRADLE_USER_HOME=%TOOLS%\gradle-home"
 set "GRADLE=%TOOLS%\gradle-8.14.3\bin\gradle.bat"
 set "PATH=%JAVA_HOME%\bin;%PATH%"
+REM 版本号由 build.gradle.kts 强制要求环境变量提供；未显式设置时用本版默认值。
+if not defined HONGGUOTV_VERSION_CODE set "HONGGUOTV_VERSION_CODE=72"
+if not defined HONGGUOTV_VERSION_NAME set "HONGGUOTV_VERSION_NAME=0.24.26"
 
 if not exist "%JAVA_HOME%\bin\java.exe" (
     echo   [错误] 未找到 JDK 17: %JAVA_HOME%\bin\java.exe

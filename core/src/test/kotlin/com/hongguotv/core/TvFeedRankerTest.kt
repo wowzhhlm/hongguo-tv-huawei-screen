@@ -142,4 +142,12 @@ class TvFeedRankerHideVerticalTest {
         // 默认偏好不过滤，只排序。
         assertEquals(listOf("12", "14", "11", "13"), TvFeedRanker.rank(items, TvFeedRanker.Preference.EMPTY).map { it.id })
     }
+
+    @Test
+    fun hideVerticalScopeCoversRecommendAndComicButExemptsRealDrama() {
+        assertTrue(TvFeedRanker.appliesHideVertical(null))
+        assertTrue(TvFeedRanker.appliesHideVertical(DramaCategory.COMIC))
+        assertFalse(TvFeedRanker.appliesHideVertical(DramaCategory.REAL))
+        assertFalse(TvFeedRanker.appliesHideVertical(DramaCategory.AI))
+    }
 }

@@ -8,6 +8,24 @@ plugins {
 val legacyAudio = providers.gradleProperty("legacyAudio").map { it.toBooleanStrict() }.getOrElse(false)
 if (!legacyAudio) layout.buildDirectory.set(file("build/platform"))
 
+// 版本号不再提供硬编码回退：缺失或格式错误时直接在配置阶段失败，
+// 避免源码直构静默产出旧 versionCode（公告过滤、minSupportedVersionCode 都读 BuildConfig）。
+fun requiredVersionEnv(name: String): String =
+    System.getenv(name)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: throw org.gradle.api.GradleException(
+            "缺少环境变量 $name；请显式设置 HONGGUOTV_VERSION_CODE 与 HONGGUOTV_VERSION_NAME" +
+                "（例如 HONGGUOTV_VERSION_CODE=72 HONGGUOTV_VERSION_NAME=0.24.26）",
+        )
+
+val buildVersionCode =
+    requiredVersionEnv("HONGGUOTV_VERSION_CODE").toIntOrNull()?.takeIf { it > 0 }
+        ?: throw org.gradle.api.GradleException("HONGGUOTV_VERSION_CODE 必须是正整数")
+val buildVersionName =
+    requiredVersionEnv("HONGGUOTV_VERSION_NAME").also {
+        if (!it.matches(Regex("[0-9][0-9A-Za-z.+-]{0,63}")))
+            throw org.gradle.api.GradleException("HONGGUOTV_VERSION_NAME 格式无效：$it")
+    }
+
 val signingProperties =
     Properties().apply {
         val config = rootProject.file("keystore.properties")
@@ -32,8 +50,8 @@ android {
         // 兼容项：HarmonyOS 4.3 的 Android 兼容层约为 Android 12（API 31）。
         // targetSdk 36 会触发新一代系统行为约束，兼容层未必完整支持；降到 30 更稳。
         targetSdk = 30
-        versionCode = System.getenv("HONGGUOTV_VERSION_CODE")?.toInt() ?: 66
-        versionName = (System.getenv("HONGGUOTV_VERSION_NAME") ?: "0.24.20") + "-huawei-screen"
+        versionCode = buildVersionCode
+        versionName = "$buildVersionName-huawei-screen"
     }
     // 兼容项：移除 ABI 分包，只产出一个 universal APK。
     // 分 ABI 包一旦下错架构（智慧屏多为 arm64-v8a）就会报"解析失败/应用未安装"。

@@ -13,6 +13,13 @@ object TvFeedRanker {
     private const val WATCHED_PENALTY = 1.25
     private const val RECENT_DAYS = 30.0
 
+    /**
+     * 竖屏屏蔽只作用于「推荐」（category=null）与「漫剧」tab；
+     * 「真人剧」tab 本身以竖屏为主，必须保留完整内容，只做排序不做过滤。
+     */
+    fun appliesHideVertical(category: DramaCategory?): Boolean =
+        category == null || category == DramaCategory.COMIC
+
     data class Preference(
         val tagWeights: Map<String, Double> = emptyMap(),
         val watchedIds: Set<String> = emptySet(),
