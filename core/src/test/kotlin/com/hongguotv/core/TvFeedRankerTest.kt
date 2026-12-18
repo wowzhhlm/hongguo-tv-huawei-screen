@@ -124,7 +124,7 @@ class TvFeedRankerHideVerticalTest {
         Series(id, "作品$id", tags = tags, vertical = vertical)
 
     @Test
-    fun hideVerticalDropsVerticalCandidatesButKeepsFallbackWhenAllVertical() {
+    fun hideVerticalDropsVerticalCandidatesAndReturnsEmptyWhenAllVertical() {
         val items =
             listOf(
                 series("11", "都市", vertical = true),
@@ -135,9 +135,9 @@ class TvFeedRankerHideVerticalTest {
         val pref = TvFeedRanker.Preference(hideVertical = true)
         assertEquals(listOf("12", "14"), TvFeedRanker.rank(items, pref).map { it.id })
 
-        // 全部是竖屏时不做过滤（降权置底），避免推荐页完全空白。
+        // 全部是竖屏时同样剔除（返回空列表），由推荐流续读下一页，不再回退把竖屏放出来。
         val allVertical = listOf(series("21", "都市", vertical = true), series("22", "悬疑", vertical = true))
-        assertEquals(listOf("21", "22"), TvFeedRanker.rank(allVertical, pref).map { it.id })
+        assertEquals(emptyList<String>(), TvFeedRanker.rank(allVertical, pref).map { it.id })
 
         // 默认偏好不过滤，只排序。
         assertEquals(listOf("12", "14", "11", "13"), TvFeedRanker.rank(items, TvFeedRanker.Preference.EMPTY).map { it.id })

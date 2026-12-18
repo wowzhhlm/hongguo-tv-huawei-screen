@@ -856,8 +856,8 @@ class HomeFeedScreenTest {
             override fun recommendations(page: Int, cursor: RecommendationCursor): CatalogPage {
                 if (org.json.JSONObject(cursor.snapshot()).optString("session").isNotBlank())
                     throw NoNewRecommendationsException()
-                val seen = org.json.JSONObject(cursor.snapshot()).getJSONArray("seen")
-                assertEquals("1", seen.getString(0))
+                // 「换一批」重置去重：新游标不应再带旧 seen。
+                assertEquals(0, org.json.JSONObject(cursor.snapshot()).getJSONArray("seen").length())
                 return CatalogPage(listOf(Series("2", "新作品")), false)
             }
         }

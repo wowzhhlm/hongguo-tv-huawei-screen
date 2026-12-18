@@ -8,7 +8,7 @@ internal data class ViewingPreferences(
     val homeAutoplay: Boolean = true,
     val clockMode: Int = 2,
     val seasonAutoplay: Boolean = false,
-    /** 推荐页屏蔽竖屏短剧（对齐桌面版"不想看的类型"体验）；默认开启。 */
+    /** 推荐/漫剧屏蔽竖屏短剧（对齐桌面版"不想看的类型"体验）；默认开启。 */
     val hideVerticalFeed: Boolean = true,
 ) {
     fun initialTab(): Int = startupPage

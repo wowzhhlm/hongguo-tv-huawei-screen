@@ -12,6 +12,12 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** 快照里保留的“最近已展示”数量：冷启动据此跳过前段时间看过的作品，同时避免去重集合过大导致推荐池被判空。 */
+private const val SNAPSHOT_SEEN_LIMIT = 24
+
+/** 单页请求的最大尝试次数（含过滤/去重跳页）；正常 3 次，整页被过滤时最多放宽到 9 次。 */
+private const val MAX_FEED_ATTEMPTS = 9
+
 /** Pagination cursor; only bounded, account/source-scoped snapshots are used for cold starts. */
 class RecommendationCursor
 internal constructor(
@@ -72,7 +78,7 @@ internal constructor(
             })
             .put("session", session)
             .put("offset", offset)
-            .put("seen", JSONArray(seenIds().toList()))
+            .put("seen", JSONArray(seenIds().toList().takeLast(SNAPSHOT_SEEN_LIMIT)))
             .toString()
 
     /** 记录一部已在首页展示过的作品；冷启动时用它跳过重复内容。 */
@@ -111,11 +117,14 @@ internal constructor(
         needsBootstrap = saved.optInt("schema", 1) < 2 && hasProgress
         synchronized(seen) {
             seen.clear()
+            // 旧版本快照可能存了几百个 seen：恢复时只保留最近一小段，避免冷启动池被去重集合判空。
+            val restored = mutableListOf<String>()
             saved.optJSONArray("seen")?.let { rows ->
                 for (i in 0 until minOf(rows.length(), 540)) {
-                    rows.optString(i).takeIf(String::isNotBlank)?.let { seen += it }
+                    rows.optString(i).takeIf(String::isNotBlank)?.let { restored += it }
                 }
             }
+            restored.takeLast(SNAPSHOT_SEEN_LIMIT).forEach { seen += it }
         }
         return true
     }
@@ -146,6 +155,17 @@ internal constructor(
 /** 有效推荐批次耗尽或连续重复，需要用户主动重新获取当前来源。 */
 class NoNewRecommendationsException(val rememberedCount: Int = 0) : IOException("推荐接口未返回新作品，请稍后再试")
 
+/**
+ * 推荐链路诊断输出：默认丢弃（单测/Probe 不输出），App 层把 [sink] 接到 logcat。
+ * 只输出路径、画像标签、条数与竖屏计数，不含 Cookie/签名等凭据。
+ */
+object FeedTrace {
+    @Volatile var sink: ((String) -> Unit)? = null
+    internal fun log(message: String) {
+        sink?.invoke(message)
+    }
+}
+
 /** Official App feed, not the public website's sorted category list. No behavior reporting. */
 class RecommendationFeed(
     private val http: OkHttpClient,
@@ -155,6 +175,8 @@ class RecommendationFeed(
     private val playbackSession: PlaybackDeviceSession? = null,
     /** 首页推荐 tab 类型：16=推荐流，36=漫剧，39=真人剧（与桌面版 tab 列表一致）。 */
     private val tabType: String = "16",
+    /** 单条过滤（隐藏竖屏）；整页都被过滤掉时不报“没有新作品”，而是续读下一页。 */
+    private val accept: (Series) -> Boolean = { true },
 ) {
     private val accountHttp =
         http.newBuilder().followRedirects(false).followSslRedirects(false).build()
@@ -165,7 +187,11 @@ class RecommendationFeed(
             if (page == cursor.lastPage) return@synchronized checkNotNull(cursor.lastResult)
             if (page != cursor.expectedPage) throw IOException("推荐已刷新，请重新获取")
             if (category == null && cursor.needsBootstrap) cursor.restartServer()
-            repeat(3) { attempt ->
+            var attempt = 0
+            var budget = 3
+            while (attempt < budget && attempt < MAX_FEED_ATTEMPTS) {
+                val hostIndex = attempt
+                attempt++
                 val signed = category == null && playbackSession != null && !cursor.unsignedFallback
                 val identity = if (signed) {
                     RequestScope.ensureActive()
@@ -185,7 +211,7 @@ class RecommendationFeed(
                     else legacyParams(cursor)
                 // 主域之外再备两个可用的同族域名：110 一类校验/限流错误换路比反复打同一节点更容易
                 // 逃出去（与播放接口的换路策略一致）。
-                val host = FEED_HOSTS[attempt % FEED_HOSTS.size]
+                val host = FEED_HOSTS[hostIndex % FEED_HOSTS.size]
                 val flow = if (category == null) cursor.cellFlow else null
                 // 未注册身份（旧签名链路）没有真机 query 构造器，单元续刷字段在这里补。
                 if (flow != null && !signed) {
@@ -298,29 +324,37 @@ class RecommendationFeed(
                         JSONObject(feedResponse(response))
                     }
                 val parsed =
-                    runCatching {
+                    try {
                         when {
                             category != null -> parseCategory(result)
                             flow != null -> parseCell(result)
                             else -> parse(result, tabType)
                         }
-                    }
-                        .getOrElse { problem ->
-                            // 110 一类错误多来自服务端判定旧分页会话不合法的限流/校验：丢掉旧
-                            // session 与 offset 从头拉一次，否则用户只能等下次刷新才恢复。
-                            val code = result.optInt("code", -1)
-                            // 账号推荐历史上存在设备校验 110；仅对此明确拒绝保留原 Cookie 只读兼容路径。
-                            if (signed && code == 110) {
-                                cursor.unsignedFallback = true
-                                cursor.restartServer()
-                                return@repeat
-                            }
-                            if (code != 0 && cursor.session.isNotEmpty() && problem is IOException) {
-                                cursor.restartServer()
-                                return@repeat
-                            }
-                            throw problem
+                    } catch (problem: Exception) {
+                        // 110 一类错误多来自服务端判定旧分页会话不合法的限流/校验：丢掉旧
+                        // session 与 offset 从头拉一次，否则用户只能等下次刷新才恢复。
+                        val code = result.optInt("code", -1)
+                        FeedTrace.log("HGFEED page=$page error code=$code msg=${result.optString("message").take(80)} signed=$signed")
+                        // 账号推荐历史上存在设备校验 110；仅对此明确拒绝保留原 Cookie 只读兼容路径。
+                        if (signed && code == 110) {
+                            cursor.unsignedFallback = true
+                            cursor.restartServer()
+                            continue
                         }
+                        if (code != 0 && cursor.session.isNotEmpty() && problem is IOException) {
+                            cursor.restartServer()
+                            continue
+                        }
+                        throw problem
+                    }
+                FeedTrace.log(
+                    "HGFEED page=$page signed=$signed tab=$tabType " +
+                        "route=${if (category != null) "landpage" else if (flow != null) "cell" else "tab"} " +
+                        "fallback=${cursor.unsignedFallback} code=${result.optInt("code", -1)} " +
+                        "items=${parsed.first.items.size} vertical=${parsed.first.items.count { it.vertical }} " +
+                        "profile=${identity?.profileTag} " +
+                        "flow=${cursor.cellFlow?.let { "${it.cellId}/${it.planId}" }} offset=${cursor.offset}"
+                )
                 val nextSession = parsed.second.ifBlank { cursor.session }
                 val discoveredFlow = if (category == null && flow == null) cellFlow(result, tabType) else null
                 cursor.offset = when {
@@ -337,10 +371,15 @@ class RecommendationFeed(
                 cursor.session = nextSession
                 if (discoveredFlow != null) cursor.cellFlow = discoveredFlow
                 val seen = cursor.seenIds()
-                val fresh = parsed.first.copy(items = parsed.first.items.filter { it.id !in seen })
+                val accepted = parsed.first.items.filter(accept)
+                val fresh = parsed.first.copy(items = accepted.filter { it.id !in seen })
                 cursor.remember(parsed.first.items.map { it.id })
                 // 游标已经按对应协议推进，整页重复时继续读取下一批，不重复请求同一偏移。
-                if (fresh.items.isEmpty()) return@repeat
+                if (fresh.items.isEmpty()) {
+                    // 整页都是被过滤掉的竖屏内容：多给几次续读预算，避免首屏直接判“没有新作品”。
+                    if (accepted.isEmpty()) budget = minOf(budget + 2, MAX_FEED_ATTEMPTS)
+                    continue
+                }
                 cursor.expectedPage = page + 1
                 cursor.lastPage = page
                 cursor.lastResult = fresh

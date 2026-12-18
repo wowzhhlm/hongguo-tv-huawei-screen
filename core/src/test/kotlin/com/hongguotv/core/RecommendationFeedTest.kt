@@ -173,7 +173,7 @@ class RecommendationFeedTest {
     }
 
     @Test
-    fun restartingAnExhaustedSourceKeepsDeduplicationButDropsItsServerSession() {
+    fun restartingAnExhaustedSourceResetsItsSessionAndDeduplication() {
         val state = DramaFeedState()
         state.recommendationCursor.session = "old-session"
         state.recommendationCursor.offset = 30
@@ -181,15 +181,16 @@ class RecommendationFeedTest {
         state.refresh(restartCurrentSource = true)
         assertEquals("", state.recommendationCursor.session)
         assertEquals(0, state.recommendationCursor.offset)
-        assertEquals(setOf("101"), state.recommendationCursor.seenIds())
+        // 用户主动重置（换一批）同时清空去重集合：旧实现保留 seen 会让冷启动池被全部判重而“没有新作品”。
+        assertTrue(state.recommendationCursor.seenIds().isEmpty())
         var calls = 0
         val http = OkHttpClient.Builder().addInterceptor { chain ->
             calls++
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200)
                 .message("OK").body(response(if (calls == 1) "101" else "102").toResponseBody()).build()
         }.build()
-        assertEquals("102", RecommendationFeed(http, cursor = state.recommendationCursor).page(1).items.single().id)
-        assertEquals(2, calls)
+        assertEquals("101", RecommendationFeed(http, cursor = state.recommendationCursor).page(1).items.single().id)
+        assertEquals(1, calls)
         state.refresh(resetRecommendations = true)
         assertTrue(state.recommendationCursor.seenIds().isEmpty())
     }
@@ -338,6 +339,60 @@ class RecommendationFeedTest {
         assertEquals(setOf("101", "102"), requests[2].url.queryParameter("filter_ids")!!.split(",").toSet())
         assertNotNull(cursor.nextBatch().cellFlow)
         assertNull(cursor.nextBatch(restartSession = true).cellFlow)
+    }
+
+    @Test
+    fun acceptFilterSkipsVerticalOnlyPagesWithinExtendedBudget() {
+        fun page(entries: List<Pair<String, Boolean>>): String {
+            val rows = JSONArray()
+            entries.forEach { (id, vertical) ->
+                rows.put(
+                    JSONObject().put("series_id", id).put("series_title", "作品$id")
+                        .put("vertical", vertical)
+                )
+            }
+            val tab =
+                JSONObject().put("tab_type", 16).put("session_id", "s")
+                    .put(
+                        "cell_data",
+                        JSONArray().put(
+                            JSONObject().put(
+                                "cell_data",
+                                JSONArray().put(JSONObject().put("video_data", rows)),
+                            )
+                        ),
+                    )
+            return JSONObject().put("code", 0)
+                .put("data", JSONObject().put("tab_item", JSONArray().put(tab))).toString()
+        }
+        var calls = 0
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            calls++
+            val body =
+                if (calls == 1) page(listOf("201" to true, "202" to true))
+                else page(listOf("203" to false, "204" to true))
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200)
+                .message("OK").body(body.toResponseBody()).build()
+        }.build()
+        val cursor = RecommendationCursor()
+        val feed = RecommendationFeed(http, cursor = cursor, accept = { !it.vertical })
+        val result = feed.page(1)
+        assertEquals(listOf("203"), result.items.map { it.id })
+        assertEquals(2, calls)
+        // 被整页过滤掉后仍按原始条数推进 offset，不重复请求同一偏移。
+        assertEquals(4, cursor.offset)
+    }
+
+    @Test
+    fun snapshotKeepsOnlyRecentSeenIdsForColdStart() {
+        val cursor = RecommendationCursor()
+        cursor.remember((1..80).map { it.toString() })
+        val restored = RecommendationCursor()
+        assertTrue(restored.restore(cursor.snapshot()))
+        val seen = JSONObject(cursor.snapshot()).getJSONArray("seen")
+        assertEquals(24, seen.length())
+        assertEquals("80", seen.getString(seen.length() - 1))
+        assertEquals(24, restored.seenIds().size)
     }
 
     @Test

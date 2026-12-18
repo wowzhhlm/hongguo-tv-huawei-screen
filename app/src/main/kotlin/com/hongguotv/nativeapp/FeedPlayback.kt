@@ -101,6 +101,8 @@ internal class PublicFeedBackend(
      * 播放/详情仍走 [playbackSession]（openHarmony 真机画像，video_tab 取址可用）。
      */
     private val feedSession: PlaybackDeviceSession? = null,
+    /** 隐藏竖屏（推荐/漫剧 tab）：请求层直接按 accept 过滤，整页竖屏会自动续读下一页。 */
+    private val hideVerticalFeed: () -> Boolean = { false },
 ) : FeedBackend {
     companion object {
         // Reuse idle public TLS connections across homepage visits. Dispatchers remain per backend,
@@ -193,10 +195,28 @@ internal class PublicFeedBackend(
         startupCache?.clearSource(cacheIdentity, source)
     }
 
+    /**
+     * 竖屏内容的请求层过滤：推荐/漫剧 tab 且开关开启时剔除 vertical 条目，整页竖屏由
+     * [RecommendationFeed] 的 accept 过滤自动续读下一页；真人剧 tab 例外（本身以竖屏为主）。
+     */
+    private fun horizontalOnly(category: DramaCategory?): (Series) -> Boolean =
+        if (hideVerticalFeed() && TvFeedRanker.appliesHideVertical(category)) { series: Series -> !series.vertical }
+        else { _: Series -> true }
+
     override fun recommendations(page: Int, cursor: RecommendationCursor) =
         timed("recommendations") {
             page("recommend", page, cursor) {
-                RecommendationFeed(http, recommendationAccount, cursor, playbackSession = feedSession ?: playbackSession).page(page)
+                // 实测（2026-12-18）：未登录游客的 tab_type=16 匿名推荐首屏 3 条里 2 条竖屏；
+                // 同一注册画像（xiaomi14-73932）下 tab_type=36 的横屏漫剧流匿名 14 条全横屏。
+                // 有登录 Cookie 时仍走桌面版同款 tab_type=16（实测全横屏）。
+                val tabType =
+                    if (recommendationAccount == null && feedSession != null) "36" else "16"
+                RecommendationFeed(
+                    http, recommendationAccount, cursor,
+                    playbackSession = feedSession ?: playbackSession,
+                    tabType = tabType,
+                    accept = horizontalOnly(null),
+                ).page(page)
             }
         }
 
@@ -207,13 +227,22 @@ internal class PublicFeedBackend(
     ) =
         timed("category") {
             page(category.route, page, cursor) {
-                // 2026-12-18 桌面版实抓：漫剧/真人剧不是分类 landpage，而是同一推荐流的
-                // tab_type=36 / 39（与"推荐"16 同一条 feed 管线，桌面版 tab 列表）。
-                RecommendationFeed(
-                    http, recommendationAccount, cursor,
-                    playbackSession = feedSession ?: playbackSession,
-                    tabType = categoryFeedTabType(category),
-                ).page(page)
+                if (category == DramaCategory.COMIC) {
+                    // 2026-12-18 桌面版实抓：漫剧不是分类 landpage，而是推荐流的 tab_type=36；
+                    // 匿名 landpage 每页仍混竖屏（实测 5/24），走 signed feed 后匿名 14 条全横屏。
+                    RecommendationFeed(
+                        http, recommendationAccount, cursor,
+                        playbackSession = feedSession ?: playbackSession,
+                        tabType = "36",
+                        accept = horizontalOnly(DramaCategory.COMIC),
+                    ).page(page)
+                } else {
+                    RecommendationFeed(
+                        http, recommendationAccount, cursor,
+                        playbackSession = feedSession ?: playbackSession,
+                        tabType = categoryFeedTabType(category),
+                    ).page(page)
+                }
             }
         }
 

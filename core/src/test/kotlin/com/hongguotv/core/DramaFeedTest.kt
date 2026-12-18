@@ -35,7 +35,8 @@ class DramaFeedTest {
         state.recommend()
         state.refresh(restartCurrentSource = true)
         assertFalse(state.recommendationCursor.hasProgress)
-        assertEquals(listOf("101"), state.recommendationCursor.seenIds().toList())
+        // 「换一批」重置去重：seen 随旧会话一起丢弃，避免冷启动池被去重集合判空。
+        assertTrue(state.recommendationCursor.seenIds().isEmpty())
         state.select(DramaCategory.COMIC)
         assertSame(comic, state.recommendationCursor)
         assertEquals("202", state.current!!.id)

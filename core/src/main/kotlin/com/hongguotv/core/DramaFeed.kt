@@ -89,7 +89,11 @@ class DramaFeedState {
         } else {
             sourcePages.remove(sourceKey())
         }
-        recommendationCursor = sourceCursors[sourceKey()]?.nextBatch(restartSession = restartCurrentSource) ?: RecommendationCursor()
+        // 用户主动「换一批」重置去重：连同 seen 一起丢掉（与界面提示“重置去重”一致），
+        // 否则看过几十部后 seen 里的冷启动旧内容会把每页都判成重复。普通刷新保留现有游标。
+        recommendationCursor =
+            if (restartCurrentSource) RecommendationCursor()
+            else sourceCursors[sourceKey()]?.nextBatch(restartSession = false) ?: RecommendationCursor()
         sourceCursors[sourceKey()] = recommendationCursor
         items = emptyList()
         index = 0
@@ -133,7 +137,8 @@ class DramaFeedState {
 
     /** Start another recommendation batch without clearing the visible carousel or playback. */
     fun continueBatch() {
-        recommendationCursor = recommendationCursor.nextBatch(restartSession = true)
+        // 隐式换批同样重置去重：长会话里 seen 持续累积会让后续冷启动批次全部被判重复。
+        recommendationCursor = RecommendationCursor()
         sourceCursors[sourceKey()] = recommendationCursor
         page = 0
         hasMore = true

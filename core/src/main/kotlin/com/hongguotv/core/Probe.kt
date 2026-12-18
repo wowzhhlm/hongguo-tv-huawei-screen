@@ -90,6 +90,13 @@ fun main(args: Array<String>) {
         feedProbe(args.getOrNull(at + 1) ?: "16")
         return
     }
+    if (args.contains("--feed-matrix")) {
+        val at = args.indexOf("--feed-matrix")
+        val cap = args.getOrNull(at + 1)?.takeIf { !it.startsWith("--") }
+            ?: "C:/Temp/hgcap/run_baseline/cap.jsonl"
+        feedMatrix(cap)
+        return
+    }
     if (args.contains("--feed-login")) {
         val at = args.indexOf("--feed-login")
         val har = args.getOrNull(at + 1)?.takeIf { !it.startsWith("--") }
@@ -2998,6 +3005,59 @@ private fun feedLoginProbe(capturePath: String) {
         http.connectionPool.evictAll()
         http.dispatcher.executorService.shutdown()
     }
+}
+
+/** 对照矩阵：匿名/登录 × 画像 × tab/分类路径，定位 TV 端各状态下真正拿到的内容。 */
+private fun feedMatrix(capturePath: String) {
+    val file = java.io.File(capturePath)
+    var cookie = ""
+    for (line in file.readLines()) {
+        if (line.isBlank()) continue
+        val entry = runCatching { org.json.JSONObject(line) }.getOrNull() ?: continue
+        val target = entry.optString("target")
+        if (!target.contains("/bookapi/bookmall/tab/v")) continue
+        val headers = entry.optJSONObject("req_headers") ?: continue
+        val value = headers.keys().asSequence()
+            .firstOrNull { it.equals("cookie", ignoreCase = true) }
+            ?.let { headers.optString(it) }.orEmpty()
+        if (value.isNotBlank()) { cookie = value; break }
+    }
+    val http = OkHttpClient.Builder()
+        .dns(DohDns.DEFAULT)
+        .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+        .callTimeout(45, java.util.concurrent.TimeUnit.SECONDS)
+        .cookieJar(MemoryCookies())
+        .build()
+    fun run(label: String, account: AccountCredentials?, session: PlaybackDeviceSession,
+            tabType: String, category: DramaCategory?, pages: Int = 2) {
+        val cursor = RecommendationCursor()
+        val feed = RecommendationFeed(http, account, cursor, category, session, tabType)
+        try {
+            for (p in 1..pages) {
+                val page = feed.page(p)
+                val v = page.items.count { it.vertical }
+                println("[$label] p=$p items=${page.items.size} V=$v fallback=${cursor.unsignedFallback} " +
+                    "flow=${cursor.cellFlow?.let { "${it.cellId}/${it.planId}" }} next=${cursor.offset}")
+                println("[$label]  " + page.items.take(4).joinToString(" | ") {
+                    it.title.take(9) + "[" + it.tags.replace(" ", "").take(10) + "]" + if (it.vertical) "V" else "H"
+                })
+            }
+        } catch (e: Exception) {
+            println("[$label] ERR ${e::class.java.simpleName}: ${e.message?.take(160)}")
+        }
+    }
+    val login = AccountCredentials(cookie)
+    val xiaomi = PlaybackDeviceSession.forFeedProfile("xiaomi14-73932")
+    println("feed-matrix cookie=${cookie.isNotBlank()}")
+    run("anon+xi14 tab16", null, xiaomi, "16", null, pages = 3)
+    run("anon+xi14 tab36-feed", null, xiaomi, "36", null, pages = 3)
+    run("anon+xi14 comic-landpage", null, xiaomi, "36", DramaCategory.COMIC, pages = 2)
+    run("anon+xi14 real-landpage", null, xiaomi, "39", DramaCategory.REAL, pages = 1)
+    run("anon+default tab16", null, PlaybackDeviceSession(), "16", null, pages = 1)
+    run("anon+default tab36-feed", null, PlaybackDeviceSession(), "36", null, pages = 1)
+    http.connectionPool.evictAll()
+    http.dispatcher.executorService.shutdown()
 }
 
 private fun feedProbe(tabType: String = "16") {

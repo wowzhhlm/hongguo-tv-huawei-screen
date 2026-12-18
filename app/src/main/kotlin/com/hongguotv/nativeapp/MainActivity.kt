@@ -639,6 +639,7 @@ class MainActivity : Activity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         TvStyle.load(this)
+        com.hongguotv.core.FeedTrace.sink = { android.util.Log.i("HongguoTV", it) }
         ContentRepository.deviceStore = PreferencesPlayerDeviceStore(
             getSharedPreferences("native-player-device", MODE_PRIVATE)
         )
@@ -1196,6 +1197,7 @@ class MainActivity : Activity() {
                         startupCache = cloudAccount.recommendationStartupCache(),
                         recentSources = recentPlaybackSources,
                         feedSession = feedIdentitySession,
+                        hideVerticalFeed = { library.hideVerticalFeed },
                     ),
                     Media3TrialPlayback(this, library.playbackSpeed, library.frameMode),
                     autoPreview = library.homeAutoplay,
@@ -1221,7 +1223,15 @@ class MainActivity : Activity() {
                         openDetail(series, resume = true, fromHome = true)
                     },
                     rankRecommendations = { items, category ->
-                        TvFeedRanker.rank(items, library.feedPreference(category = category))
+                        val pref = library.feedPreference(category = category)
+                        val ranked = TvFeedRanker.rank(items, pref)
+                        android.util.Log.i(
+                            "HongguoTV",
+                            "HGFEED rank cat=$category hideVerticalFeed=${library.hideVerticalFeed} " +
+                                "hide=${pref.hideVertical} in=${items.size} inV=${items.count { it.vertical }} " +
+                                "out=${ranked.size} outV=${ranked.count { it.vertical }}"
+                        )
+                        ranked
                     },
                 )
             homeFeed = feed
@@ -2514,7 +2524,7 @@ class MainActivity : Activity() {
                         }, selected = library.startupPage)
                     }
                     toggle("随心看自动播放", library.homeAutoplay) { library.homeAutoplay = it }
-                    toggle("推荐页屏蔽竖屏短剧（对齐桌面版）", library.hideVerticalFeed) {
+                    toggle("推荐/漫剧屏蔽竖屏短剧（对齐桌面版）", library.hideVerticalFeed) {
                         library.hideVerticalFeed = it
                         homeFeedState.refresh(resetRecommendations = true)
                         showCatalog()
