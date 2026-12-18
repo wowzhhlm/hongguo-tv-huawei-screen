@@ -22,6 +22,15 @@ class GitHubUpdateSourceTest {
         assertTrue(update.newerThan(36, 30))
     }
 
+    @Test
+    fun parsesOptionalDisabledAndMinSupportedFields() {
+        val update = GitHubUpdateSource.parseUpdate(
+            json().replace("\"notes\":\"首页即随心看\"", "\"notes\":\"停更\",\"disabled\":true,\"minSupportedVersionCode\":60")
+        )
+        assertTrue(update.disabled)
+        assertEquals(60L, update.minSupportedVersionCode)
+    }
+
     @Test(expected = IOException::class)
     fun rejectsUpstreamPackageName() {
         GitHubUpdateSource.parseUpdate(json(packageName = "com.hongguotv.nativeapp"))

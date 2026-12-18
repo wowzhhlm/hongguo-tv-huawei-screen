@@ -85,6 +85,11 @@ fun main(args: Array<String>) {
         feedProbe()
         return
     }
+    if (args.contains("--feed-tab")) {
+        val at = args.indexOf("--feed-tab")
+        feedProbe(args.getOrNull(at + 1) ?: "16")
+        return
+    }
     if (args.contains("--model-probe")) {
         modelProbe(args)
         return
@@ -396,6 +401,39 @@ fun main(args: Array<String>) {
             repository.http.connectionPool.evictAll()
             repository.http.dispatcher.executorService.shutdown()
         }
+        return
+    }
+    if (args.contains("--detail-check")) {
+        val at = args.indexOf("--detail-check")
+        val id = args.getOrNull(at + 1)?.takeIf { it.matches(Regex("[0-9]{1,30}")) } ?: error("用法: --detail-check <seriesId>")
+        val started = System.currentTimeMillis()
+        try {
+            val detail = repository.detail(id)
+            println("detail-check ok; episodes=${detail.episodes.size}; title=${detail.series.title.take(24)}; first=${detail.episodes.firstOrNull()}; ms=${System.currentTimeMillis() - started}")
+        } catch (error: Exception) {
+            println("detail-check FAIL; ${error.javaClass.simpleName}: ${error.message}")
+        }
+        return
+    }
+    if (args.contains("--detail-v138")) {
+        val at = args.indexOf("--detail-v138")
+        val ids = args.getOrNull(at + 1)?.takeIf { it.matches(Regex("[0-9,]{1,200}")) } ?: error("用法: --detail-v138 <seriesId[,seriesId]>")
+        val session = PlaybackDeviceSession()
+        val base = ContentRepository(playbackSession = session)
+        val identity = session.profile(base.http)
+        val start = System.currentTimeMillis()
+        val request = DesktopDetailV38.request(identity, ids.split(","), start,
+            withCookie = !args.contains("--nocookie"))
+        val http = okhttp3.OkHttpClient.Builder().cookieJar(okhttp3.CookieJar.NO_COOKIES).build()
+        val line = runCatching {
+            RequestScope.execute(http.newCall(request)) { resp ->
+                val text = resp.body?.string().orEmpty()
+                val parsed = runCatching { DesktopLinkV6.parseDetail(text, ids.split(",").first()) }
+                val d = parsed.getOrNull()
+                "http=${resp.code}; bytes=${text.length}; episodes=${d?.episodes?.size}; title=${d?.title?.take(20)}; err=${parsed.exceptionOrNull()?.message}"
+            }
+        }.getOrElse { "error=${it.javaClass.simpleName}: ${it.message?.take(120)}" }
+        println("detail-v138; $line")
         return
     }
     if (args.contains("--v6-detail")) {
@@ -2853,7 +2891,7 @@ private fun feedSeriesScan(repo: ContentRepository, args: Array<String>) {
  * 失败项会同时打印上游是否给出了分集、模型里有哪些编码，便于区分「上游无源」与「解析过滤」。
  */
 /** 真实注册身份的首页推荐逐页诊断：核对与手机端一致的条数、字段与续页游标。 */
-private fun feedProbe() {
+private fun feedProbe(tabType: String = "16") {
     val http =
         OkHttpClient.Builder()
             .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
@@ -2863,7 +2901,7 @@ private fun feedProbe() {
             .build()
     val session = PlaybackDeviceSession()
     val cursor = RecommendationCursor()
-    val feed = RecommendationFeed(http, cursor = cursor, playbackSession = session)
+    val feed = RecommendationFeed(http, cursor = cursor, playbackSession = session, tabType = tabType)
     try {
         for (p in 1..3) {
             val page = feed.page(p)

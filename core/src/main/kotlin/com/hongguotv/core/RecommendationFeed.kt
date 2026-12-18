@@ -153,6 +153,8 @@ class RecommendationFeed(
     private val cursor: RecommendationCursor = RecommendationCursor(),
     private val category: DramaCategory? = null,
     private val playbackSession: PlaybackDeviceSession? = null,
+    /** 首页推荐 tab 类型：16=推荐流（现状），26=漫剧流（桌面版同款）。 */
+    private val tabType: String = "16",
 ) {
     private val accountHttp =
         http.newBuilder().followRedirects(false).followSslRedirects(false).build()
@@ -300,7 +302,7 @@ class RecommendationFeed(
                         when {
                             category != null -> parseCategory(result)
                             flow != null -> parseCell(result)
-                            else -> parse(result)
+                            else -> parse(result, tabType)
                         }
                     }
                         .getOrElse { problem ->
@@ -320,7 +322,7 @@ class RecommendationFeed(
                             throw problem
                         }
                 val nextSession = parsed.second.ifBlank { cursor.session }
-                val discoveredFlow = if (category == null && flow == null) cellFlow(result) else null
+                val discoveredFlow = if (category == null && flow == null) cellFlow(result, tabType) else null
                 cursor.offset = when {
                     flow != null -> {
                         val next = result.optJSONObject("data")?.optLong("next_offset", -1) ?: -1
@@ -329,7 +331,7 @@ class RecommendationFeed(
                         next.toInt()
                     }
                     discoveredFlow != null -> 0
-                    category == null -> cursor.offset + maxOf(1, rawVideoCount(result))
+                    category == null -> cursor.offset + maxOf(1, rawVideoCount(result, tabType))
                     else -> result.getJSONObject("data").optInt("next_offset", cursor.offset + parsed.first.items.size)
                 }
                 cursor.session = nextSession
@@ -366,8 +368,8 @@ class RecommendationFeed(
         val first = cursor.offset == 0 && cursor.session.isEmpty()
         out["tab_index"] = "0"
         out["last_tab_index"] = "0"
-        out["tab_type"] = "16"
-        out["last_tab_type"] = "16"
+        out["tab_type"] = tabType
+        out["last_tab_type"] = tabType
         out["offset"] = cursor.offset.toString()
         out["current_name"] = "false"
         out["gd_label"] = "false"
@@ -377,7 +379,7 @@ class RecommendationFeed(
         out["req_rank_category_id"] = "0"
         out["bottom_tab_type"] = "7"
         out["landing_bottom_tab_type"] = "7"
-        out["last_session_video_tab_type"] = "16"
+        out["last_session_video_tab_type"] = tabType
         if (first) out["is_video_feed_tab_first_request_cold_start"] = "true"
         cursor.cellFlow?.let { flow ->
             out["cell_id"] = flow.cellId
@@ -553,9 +555,9 @@ class RecommendationFeed(
         }
 
         /** 只接受服务端下发且标识完整的单列续刷上下文。 */
-        private fun cellFlow(result: JSONObject): RecommendationCursor.CellFlow? {
+        private fun cellFlow(result: JSONObject, tabType: String = "16"): RecommendationCursor.CellFlow? {
             val tab = result.optJSONObject("data")?.optJSONArray("tab_item")?.objects()
-                ?.firstOrNull { it.str("tab_type") == "16" } ?: return null
+                ?.firstOrNull { it.str("tab_type") == tabType } ?: return null
             if (!tab.optBoolean("bottom_unlimited")) return null
             val cellId = tab.optJSONArray("cell_data")?.optJSONObject(0)?.let {
                 it.str("cell_id_str").ifBlank { it.str("cell_id") }
@@ -614,10 +616,10 @@ class RecommendationFeed(
         }
 
         /** 一次响应里实际下发的视频条数，用于推进服务端的按条 offset。 */
-        internal fun rawVideoCount(result: JSONObject): Int {
+        internal fun rawVideoCount(result: JSONObject, tabType: String = "16"): Int {
             val tab =
                 result.optJSONObject("data")?.optJSONArray("tab_item")?.objects()
-                    ?.firstOrNull { it.str("tab_type") == "16" } ?: return 0
+                    ?.firstOrNull { it.str("tab_type") == tabType } ?: return 0
             val cells = tab.optJSONArray("cell_data") ?: return 0
             var count = 0
             for (i in 0 until cells.length()) {
@@ -629,13 +631,13 @@ class RecommendationFeed(
             return count
         }
 
-        internal fun parse(result: JSONObject): Pair<CatalogPage, String> {
+        internal fun parse(result: JSONObject, tabType: String = "16"): Pair<CatalogPage, String> {
             if (result.optInt("code", -1) != 0)
                 throw IOException("推荐暂不可用（错误码 ${result.optInt("code",-1)}），请稍后刷新")
             val tab =
                 result.optJSONObject("data")?.optJSONArray("tab_item")?.objects()?.firstOrNull {
-                    it.str("tab_type") == "16"
-                } ?: throw IOException("推荐数据格式已变化")
+                    it.str("tab_type") == tabType
+                } ?: throw IOException("推荐数据格式已变化 tabTypes=" + (result.optJSONObject("data")?.optJSONArray("tab_item")?.objects().orEmpty().joinToString(",") { it.str("tab_type") + ":" + it.str("title") }))
             val session = tab.str("session_id")
             if (session.length > 4096 || session.any { it == '\r' || it == '\n' || it == '\u0000' })
                 throw IOException("推荐分页标记无效")

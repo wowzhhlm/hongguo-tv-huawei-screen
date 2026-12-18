@@ -78,6 +78,14 @@ class PhoneControlCatalogTest {
         assertEquals(newer, played.last().second)
     }
 
+    @Test fun dislikeHidesSeriesLocallyWithoutLogin() = fixture { catalog, library, account, _ ->
+        val series = Series("123", "不想看的剧")
+        catalog.result(listOf(RelatedWork(series, "", false)))
+        val response = catalog.act(action("dislike", "123", account.historyScope))
+        assertTrue(response.getBoolean("removed"))
+        assertTrue("123" in library.hidden())
+    }
+
     @Test fun coverRelayPreservesTelevisionUrlAndRejectsExpiredCardsAndScope() = fixture { catalog, _, _, _ ->
         val items = catalog.result(listOf(RelatedWork(Series("123", "封面", cover = "http://example.com/a b.jpg"), "", false)))
             .getJSONArray("items")

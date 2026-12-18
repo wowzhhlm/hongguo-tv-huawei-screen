@@ -264,11 +264,13 @@ class FeedStartupCacheTest {
                 }
             }
             assertEquals(1, paths.count { it == "/detail" })
-            // App 分集详情先探一次，回空后回落网页 SSR；分集仍来自网页 vid_list。
-            assertEquals(1, paths.count { it.startsWith("/novel/player/multi_video_detail/") })
+            // App 分集详情：v1.2.38 新形态一次、旧 V6 主路径一次、preload 备选一次，都空；
+            // 最后回落网页 SSR，分集仍来自网页 vid_list。
+            assertEquals(2, paths.count { it == "/novel/player/multi_video_detail/v1/" })
+            assertEquals(1, paths.count { it == "/novel/player/multi_video_detail/preload/v1" })
             assertEquals(2, paths.count { it == "/novel/player/multi_video_model/player/v1" })
             assertEquals(listOf("bytes=0-262143", "bytes=0-262143"), ranges)
-            assertEquals("requests=$paths", 6, paths.size)
+            assertEquals("requests=$paths", 8, paths.size)
         } finally {
             controller.pause().stop().destroy()
         }

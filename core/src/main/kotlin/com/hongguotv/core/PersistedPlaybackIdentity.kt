@@ -25,7 +25,20 @@ data class PersistedPlaybackIdentity(
     val storeRegion: String = "",
     val profileTag: String = "",
     val savedAt: Long = 0L,
+    /** 落盘完整性校验（SHA-256），旧版本没有该字段时按合法字段重建。 */
+    val checksum: String = "",
 ) {
+    private fun payload(): String =
+        listOf(
+            deviceId, installId, cdid, deviceToken, klinkEgdi, openudid, ttreq,
+            storeRegion, profileTag, savedAt.toString(),
+        ).joinToString("\u001f")
+
+    fun computeChecksum(): String =
+        java.security.MessageDigest.getInstance("SHA-256")
+            .digest(payload().toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
     fun toJson(): String =
         JSONObject()
             .put("device_id", deviceId)
@@ -38,28 +51,44 @@ data class PersistedPlaybackIdentity(
             .put("store_region", storeRegion)
             .put("profile_tag", profileTag)
             .put("saved_at", savedAt)
+            .put("checksum", computeChecksum())
             .toString()
 
     companion object {
         private val validId = Regex("[1-9][0-9]{0,29}")
+        private val validChecksum = Regex("[0-9a-f]{64}")
+        private const val MAX_FIELD = 8192
 
         fun fromJson(raw: String): PersistedPlaybackIdentity? = runCatching {
+            if (raw.length > 64 * 1024) return null
             val o = JSONObject(raw)
             val deviceId = o.optString("device_id")
             val installId = o.optString("install_id")
             if (!deviceId.matches(validId) || !installId.matches(validId)) return null
-            PersistedPlaybackIdentity(
+            fun field(key: String, max: Int = MAX_FIELD): String {
+                val value = o.optString(key)
+                if (value.length > max || value.any(Char::isISOControl)) throw IllegalArgumentException("字段非法")
+                return value
+            }
+            val saved = PersistedPlaybackIdentity(
                 deviceId = deviceId,
                 installId = installId,
-                cdid = o.optString("cdid"),
-                deviceToken = o.optString("device_token"),
-                klinkEgdi = o.optString("klink_egdi"),
-                openudid = o.optString("openudid"),
-                ttreq = o.optString("ttreq"),
-                storeRegion = o.optString("store_region"),
-                profileTag = o.optString("profile_tag"),
-                savedAt = o.optLong("saved_at"),
+                cdid = field("cdid", 72),
+                deviceToken = field("device_token"),
+                klinkEgdi = field("klink_egdi"),
+                openudid = field("openudid"),
+                ttreq = field("ttreq"),
+                storeRegion = field("store_region", 64),
+                profileTag = field("profile_tag", 64),
+                savedAt = o.optLong("saved_at").also { if (it < 0) throw IllegalArgumentException("时间非法") },
             )
+            val stored = o.optString("checksum")
+            val actual = saved.computeChecksum()
+            // 旧版无 checksum：允许一次平滑升级；新版有 checksum 但不匹配视为损坏/被篡改。
+            if (stored.isNotEmpty()) {
+                if (!stored.matches(validChecksum) || stored != actual) return null
+            }
+            saved.copy(checksum = actual)
         }.getOrNull()
     }
 }

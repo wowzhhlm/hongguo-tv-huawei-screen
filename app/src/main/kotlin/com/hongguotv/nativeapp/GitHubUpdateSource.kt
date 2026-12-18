@@ -54,7 +54,11 @@ internal class GitHubUpdateSource : AppUpdateSource {
                 minSdk !in 21..100
             )
                 throw IOException("更新信息格式不正确")
-            return AppUpdate(versionCode, versionName, minSdk, tag, name, size, sha, json.optString("notes").take(1500))
+            val disabled = json.optBoolean("disabled", false)
+            val minSupported = json.optLong("minSupportedVersionCode", 0L)
+            if (minSupported < 0 || minSupported > Int.MAX_VALUE.toLong()) throw IOException("更新信息格式不正确")
+            return AppUpdate(versionCode, versionName, minSdk, tag, name, size, sha, json.optString("notes").take(1500),
+                disabled = disabled, minSupportedVersionCode = minSupported)
         }
         // 下载源直连优先、可用镜像兜底，与 core 的 UpdateDownloadSources 共用同一份白名单。
         private val HOSTS = UpdateDownloadSources.hosts

@@ -1,0 +1,40 @@
+{
+  "desktopVersion": "1.2.38",
+  "source": "短剧播放器.exe (PE FileVersion 1.2.38) 静态字符串/符号 + 既有 v1.2.24 抓包",
+  "licenseDesktop": "279266862",
+  "endpoints": {
+    "single": "/novel/player/video_model/v1/",
+    "multi": "/novel/player/multi_video_model/v1/",
+    "modelPlayer": "/novel/player/multi_video_model/player/v1",
+    "modelDefault": "/novel/player/multi_video_model/default/v1",
+    "modelPreload": "/novel/player/multi_video_model/preload/v1",
+    "detail": "/novel/player/multi_video_detail/v1/",
+    "detailPreload": "/novel/player/multi_video_detail/preload/v1"
+  },
+  "hosts": [
+    "api5-normal-sinfonlineb.fqnovel.com",
+    "api5-normal-hl.fqnovel.com",
+    "api5-normal-lf.fqnovel.com",
+    "api5-normal-lq.fqnovel.com",
+    "api3-normal-lq.fqnovel.com",
+    "api3-normal-lf.fqnovel.com",
+    "api3-normal-hl.fqnovel.com"
+  ],
+  "desktopV6Headers": ["x-helios", "x-medusa"],
+  "forbiddenDesktopV6Headers": ["x-khronos"],
+  "queryKeys": [
+    "need_personal_recommend", "compliance_status", "cdid", "klink_egdi", "os_version",
+    "app_name", "channel", "os_api", "aid", "device_platform", "language",
+    "update_version_code", "device_id", "density_dpi", "device_type", "ssmix",
+    "version_name", "resolution", "app_version", "iid", "os", "device_brand",
+    "display_name", "version_code", "device_model", "rom_version", "package",
+    "dragon_device_type", "oaid"
+  ],
+  "userAgents": {
+    "desktopV6": "Cronet/TTNetVersion:4efc5883 2025-10-09 QuicVersion:d9628e3d 2024-10-11"
+  },
+  "bodyTemplates": {
+    "single": "{\"video_id\":\"{videoId}\",\"biz_param\":{\"need_all_video_definition\":true,\"video_platform\":0},\"content_type\":1004}",
+    "multi": "{\"video_id\":\"{ids}\",\"biz_param\":{\"video_platform\":1024}}"
+  }
+}

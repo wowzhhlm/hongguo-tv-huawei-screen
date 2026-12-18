@@ -24,9 +24,11 @@ import org.json.JSONObject
  */
 internal object DesktopLinkV6 {
     const val HOST: String = "api5-normal-sinfonlineb.fqnovel.com"
-    private const val SINGLE_PATH = "/novel/player/video_model/v1/"
-    private const val MULTI_PATH = "/novel/player/multi_video_model/v1/"
-    private const val DETAIL_PATH = "/novel/player/multi_video_detail/v1/"
+    internal const val SINGLE_PATH = "/novel/player/video_model/v1/"
+    internal const val MULTI_PATH = "/novel/player/multi_video_model/v1/"
+    internal const val DETAIL_PATH = "/novel/player/multi_video_detail/v1/"
+    /** 桌面版 v1.2.38 出现的详情预加载备选路径（请求体同 [detailBody]）。 */
+    internal const val DETAIL_PRELOAD_PATH = "/novel/player/multi_video_detail/preload/v1"
     private val JSON: okhttp3.MediaType = "application/json".toMediaType()
 
     /** 抓包中详情请求的固定缩略图裁剪配置（base64 JSON）。 */
@@ -66,8 +68,9 @@ internal object DesktopLinkV6 {
         cookie: String = "",
         deviceToken: String = "",
         androidV5: Boolean = false,
+        host: String = HOST,
     ): Request {
-        // 2026-12-17 抓包确认现网真机为 7.4.9.32，签名与 74732 同代；旧值保留兼容历史画像。
+        // 2026-12-17 抓包确认现网真机为 7.4.9.32，签名与 74732 同代；旧值保留兼容既有画像。
         require(values["version_code"] in setOf("74932", "74732", "73932")) { "V6 请求必须使用 74932/74732/73932 设备画像" }
         // 抓包 query 为 29 项封闭集合，不含 ac / host_abi / player_so_load /
         // is_android_pad_screen / manifest_version_code / pv_player 等 Android 字段，
@@ -84,7 +87,7 @@ internal object DesktopLinkV6 {
                 .encodeToString(ByteArray(18).also(java.security.SecureRandom()::nextBytes)),
             mobileV5 = androidV5,
             desktopV6 = !androidV5,
-        ).signPlayback("https://$HOST$path", protocol, body, now = now,
+        ).signPlayback("https://$host$path", protocol, body, now = now,
             includeTicket = androidV5)
 
         val builder = Request.Builder().url(signed.url)
@@ -107,13 +110,15 @@ internal object DesktopLinkV6 {
     internal fun singleRequest(
         videoId: String, values: Map<String, String>, deviceId: String, now: Long,
         cookie: String = "", deviceToken: String = "", androidV5: Boolean = false,
+        host: String = HOST,
     ): Request = request(SINGLE_PATH, singleBody(videoId), values, deviceId, now, cookie, deviceToken,
-        androidV5 = androidV5)
+        androidV5 = androidV5, host = host)
 
     internal fun multiRequest(
         videoIds: Collection<String>, values: Map<String, String>, deviceId: String, now: Long,
-        cookie: String = "", deviceToken: String = "",
-    ): Request = request(MULTI_PATH, multiBody(videoIds), values, deviceId, now, cookie, deviceToken)
+        cookie: String = "", deviceToken: String = "", host: String = HOST,
+    ): Request = request(MULTI_PATH, multiBody(videoIds), values, deviceId, now, cookie, deviceToken,
+        host = host)
 
     /**
      * 分集详情请求体，逐字对齐 2026-12-03 抓包（`/novel/player/video_detail/v1/`）。
@@ -135,6 +140,13 @@ internal object DesktopLinkV6 {
         cookie: String = "", deviceToken: String = "",
     ): Request = request(DETAIL_PATH, detailBody(seriesId), values, deviceId, now, cookie, deviceToken,
         androidV5 = true)
+
+    /** v1.2.38 详情备选路径：与 [detailRequest] 同请求体，仅路径不同。 */
+    internal fun detailPreloadRequest(
+        seriesId: String, values: Map<String, String>, deviceId: String, now: Long,
+        cookie: String = "", deviceToken: String = "",
+    ): Request = request(DETAIL_PRELOAD_PATH, detailBody(seriesId), values, deviceId, now, cookie,
+        deviceToken, androidV5 = true)
 
     /** 详情接口解析结果：分集 id 已转为 App 取址接口可直接使用的数字 vid。 */
     internal data class SeriesDetail(

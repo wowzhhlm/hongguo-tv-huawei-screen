@@ -206,6 +206,7 @@ constructor(
             .readTimeout(30, TimeUnit.SECONDS)
             .callTimeout(45, TimeUnit.SECONDS)
             .cookieJar(MemoryCookies())
+            .dns(DohDns.DEFAULT)
             .build(),
     private val clock: () -> Long = System::currentTimeMillis,
     private val playbackSession: PlaybackDeviceSession = PlaybackDeviceSession(),
@@ -1030,8 +1031,30 @@ constructor(
      */
     private fun fetchDetail(id: String): Detail {
         require(id.matches(Regex("[0-9]{1,30}")))
+        // 2026-12-18 桌面版 v1.2.38 抓包形态：lq 域 + 28 项 query + gzip 批量 body +
+        // 旧版 medusa/helios（license 1588093228）。旧 v5 形态现网一律回 200+0B。
+        runCatching { fetchDetailV38(id) }.getOrNull()?.let { return it }
         runCatching { fetchDetailV6(id) }.getOrNull()?.let { return it }
         return fetchDetailWeb(id)
+    }
+
+    /** 桌面版 v1.2.38 同款详情请求（2026-12-18 抓包）：成功时返回全量数字分集 vid。 */
+    private fun fetchDetailV38(id: String): Detail {
+        val identity = playbackSession.existing() ?: playbackSession.profile(http)
+        val request = DesktopDetailV38.request(identity, listOf(id), clock())
+        val anonymous = http.newBuilder().cookieJar(CookieJar.NO_COOKIES).build()
+        val detail = DesktopLinkV6.parseDetail(DesktopLinkV6.fetch(anonymous, request), id)
+        return Detail(
+            Series(
+                id = id,
+                title = detail.title,
+                cover = cleanUrl(detail.cover),
+                description = detail.intro,
+                badge = detail.episodeRightText.ifEmpty { "全 ${detail.episodeCount} 集" },
+                tags = detail.tags,
+            ),
+            detail.episodes,
+        )
     }
 
     private fun fetchDetailV6(id: String): Detail {
@@ -1050,7 +1073,22 @@ constructor(
             id, values, values.getValue("device_id"), clock(),
             cookie = identity.cookie, deviceToken = identity.deviceToken,
         )
-        val detail = DesktopLinkV6.parseDetail(DesktopLinkV6.fetch(anonymous, request), id)
+        val detail = try {
+            DesktopLinkV6.parseDetail(DesktopLinkV6.fetch(anonymous, request), id)
+        } catch (primary: IOException) {
+            RequestScope.ensureActive()
+            // 桌面版 v1.2.38 同款备选路径：multi_video_detail/preload/v1/（同请求体）。
+            val fallback = DesktopLinkV6.detailPreloadRequest(
+                id, values, values.getValue("device_id"), clock(),
+                cookie = identity.cookie, deviceToken = identity.deviceToken,
+            )
+            try {
+                DesktopLinkV6.parseDetail(DesktopLinkV6.fetch(anonymous, fallback), id)
+            } catch (fallbackError: IOException) {
+                fallbackError.addSuppressed(primary)
+                throw fallbackError
+            }
+        }
         return Detail(
             Series(
                 id = id,
@@ -1271,6 +1309,22 @@ constructor(
                         // 业务错误/限流是确定性结果，不能被降级成「空响应」掩盖。
                         if (!PlayRetryPlan.temporary(defaultProblem)) throw defaultProblem
                         empty.addSuppressed(defaultProblem)
+                    }
+                    RequestScope.ensureActive()
+                    // 桌面版 v1.2.38 取流方式对齐：default/v1 仍为空时再试 preload/v1。
+                    // 与 default 相同，只吞空响应与临时故障；确定性业务错误直接上抛。
+                    try {
+                        return@withDeadline MobilePlayback.preloadModelLadder(
+                            id, profile.values, http, MobilePlayback.signer, clock(),
+                            userAgent = profile.playerUa,
+                            cookie = profile.cookie, deviceToken = profile.deviceToken,
+                        ).also { profile.recordPlayablePrimaryModel() }
+                    } catch (preloadEmpty: EmptyPlaybackResponseException) {
+                        empty.addSuppressed(preloadEmpty)
+                    } catch (preloadProblem: IOException) {
+                        RequestScope.ensureActive()
+                        if (!PlayRetryPlan.temporary(preloadProblem)) throw preloadProblem
+                        empty.addSuppressed(preloadProblem)
                     }
                     RequestScope.ensureActive()
                 }
@@ -1533,9 +1587,11 @@ constructor(
         val now = clock()
         val anonymous = http.newBuilder().cookieJar(CookieJar.NO_COOKIES).build()
         val errors = mutableListOf<IOException>()
-        for (ids in listOf(listOf(id))) {
-            val request = DesktopLinkV6.multiRequest(ids, values, values.getValue("device_id"), now,
-                cookie = identity.cookie, deviceToken = deviceToken)
+        // v1.2.38 桌面版接入点集合：主域之后追加 lq / api3 扩展域，最后一轮取址多几次机会。
+        val hosts = listOf(DesktopLinkV6.HOST) + PlayRetryPlan.extendedHosts
+        for (host in hosts) {
+            val request = DesktopLinkV6.multiRequest(listOf(id), values, values.getValue("device_id"), now,
+                cookie = identity.cookie, deviceToken = deviceToken, host = host)
             val result = runCatching { DesktopLinkV6.fetch(anonymous, request) }
                 .mapCatching { DesktopLinkV6.parse(it, id) }
                 .mapCatching { ladder ->

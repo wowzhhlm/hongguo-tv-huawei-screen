@@ -162,6 +162,7 @@ function render(data){
       favorite.setAttribute('data-favorite',item.id);favorite.setAttribute('data-pending',String(!!item.favoritePending));favorite.disabled=!!item.favoritePending;
       favorite.update=function(state){item.favorite=state.favorite;item.favoritePending=state.pending;favorite.textContent=favoriteLabel(item);favorite.disabled=!!state.pending||!!state.loading;favorite.setAttribute('data-pending',String(favorite.disabled))};
       actions.appendChild(favorite);
+      actions.appendChild(button('不感兴趣',function(){return command('dislike',{id:item.id,scope:item.scope}).then(function(){card.remove()})}));
     }else if(item.reservable){
       var reserve=button(item.reservationLabel||'预约',function(){
         if(!signedIn){changeTab('account');return}reserve.textContent='预约中…';reserve.setAttribute('data-pending','true');

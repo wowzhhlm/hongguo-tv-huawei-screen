@@ -277,6 +277,7 @@ class MainActivity : Activity() {
     private var rankingScreen: RankingScreen? = null
     private lateinit var tvTools: TvTools
     private lateinit var updater: AppUpdater
+    private lateinit var notices: NoticeController
 
     private data class DetailVisit(
         val detail: Detail,
@@ -714,6 +715,15 @@ class MainActivity : Activity() {
         }
         updater =
             AppUpdater(this, GitHubUpdateSource()) {
+                foreground &&
+                    library.isLoaded &&
+                    screen == "catalog" &&
+                    homeFeed == null &&
+                    !tvTools.showing &&
+                    !cloudAccount.showing
+            }
+        notices =
+            NoticeController(this) {
                 foreground &&
                     library.isLoaded &&
                     screen == "catalog" &&
@@ -5232,6 +5242,7 @@ class MainActivity : Activity() {
         main.removeCallbacks(tick)
         main.post(tick)
         updater.resume()
+        notices.resume()
         if (library.isLoaded) {
             if (initialCatalogPending) showCatalog(load = true)
             else if (restoreStoppedPage) {
@@ -5303,6 +5314,7 @@ class MainActivity : Activity() {
         searchSuggestions?.cancel()
         social.foreground(false)
         updater.pause()
+        notices.pause()
         homeFeed?.pause()
         foreground = false
         main.removeCallbacks(tick)
@@ -5358,6 +5370,7 @@ class MainActivity : Activity() {
         favoriteMonitor.destroy()
         tvTools.destroy()
         updater.destroy()
+        notices.destroy()
         saveProgress()
         cloudAccount.destroy()
         releasePlayer()

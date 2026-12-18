@@ -165,6 +165,13 @@ internal class PhoneControlCatalog(
                 } catch (e: Exception) { mutationPending = false; throw e }
                 return JSONObject().put("message", message)
             }
+            "dislike" -> {
+                // 本机负反馈：与首页隐藏/推荐降权共用 Library.hidden()，不依赖服务端协议。
+                library.hide(entry.series.id)
+                message = "已标记不感兴趣，该剧将在推荐中隐藏"
+                revision++
+                return JSONObject().put("message", message).put("removed", true)
+            }
             else -> throw IllegalArgumentException("Unknown action")
         }
     }

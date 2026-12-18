@@ -244,21 +244,26 @@ class AppUpdater(
         work({ repository.latest() }) { update ->
             available =
                 update.takeIf {
-                    it.newerThan(BuildConfig.VERSION_CODE.toLong(), Build.VERSION.SDK_INT)
+                    !it.disabled && it.newerThan(BuildConfig.VERSION_CODE.toLong(), Build.VERSION.SDK_INT)
                 }
             ready = false
             if (available == null) {
                 updateStatus(
-                    if (
+                    when {
+                        update.disabled -> "更新源已暂停推送新版，当前继续使用本版"
                         update.versionCode > BuildConfig.VERSION_CODE &&
-                            update.minSdk > Build.VERSION.SDK_INT
-                    )
-                        "新版需要 Android API ${update.minSdk}，当前电视继续使用本版"
-                    else "已是最新版本 ${BuildConfig.VERSION_NAME}"
+                            update.minSdk > Build.VERSION.SDK_INT ->
+                            "新版需要 Android API ${update.minSdk}，当前电视继续使用本版"
+                        else -> "已是最新版本 ${BuildConfig.VERSION_NAME}"
+                    }
                 )
                 worker.execute { apk.delete() }
             } else {
+                val unsupported =
+                    update.minSupportedVersionCode > 0L &&
+                        BuildConfig.VERSION_CODE.toLong() < update.minSupportedVersionCode
                 updateStatus(
+                    (if (unsupported) "当前版本已停止支持，请尽快升级\n" else "") +
                     "发现 ${update.versionName} · ${"%.1f".format(update.size/1048576.0)} MB\n${update.notes}"
                 )
                 if (auto || dialog != null) download()

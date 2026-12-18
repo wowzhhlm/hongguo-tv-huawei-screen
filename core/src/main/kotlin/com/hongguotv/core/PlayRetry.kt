@@ -12,6 +12,18 @@ internal object PlayRetryPlan {
             "api5-normal-lf.fqnovel.com",
         )
 
+    /**
+     * 桌面版 v1.2.38 二进制中出现的扩展接入点（lq / api3 系列）。
+     * 不改变既有 [hosts] 的轮换顺序与预算，只供 v1.2.38 兜底取址按需追加探测。
+     */
+    val extendedHosts =
+        listOf(
+            "api5-normal-lq.fqnovel.com",
+            "api3-normal-lq.fqnovel.com",
+            "api3-normal-lf.fqnovel.com",
+            "api3-normal-hl.fqnovel.com",
+        )
+
     fun host(attempt: Int) = hosts[attempt % hosts.size]
 
     /** 诊断行用的短代号；不暴露完整域名以外的任何信息。 */
@@ -20,6 +32,10 @@ internal object PlayRetryPlan {
             "api5-normal-sinfonlineb.fqnovel.com" -> "b"
             "api5-normal-hl.fqnovel.com" -> "hl"
             "api5-normal-lf.fqnovel.com" -> "lf"
+            "api5-normal-lq.fqnovel.com" -> "lq"
+            "api3-normal-lq.fqnovel.com" -> "3lq"
+            "api3-normal-lf.fqnovel.com" -> "3lf"
+            "api3-normal-hl.fqnovel.com" -> "3hl"
             else -> host
         }
 

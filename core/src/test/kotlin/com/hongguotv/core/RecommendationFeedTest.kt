@@ -684,6 +684,18 @@ class RecommendationFeedTest {
         assertEquals("1", requests[1].url.queryParameter("client_req_type"))
     }
 
+    /** 桌面版 tab 列表：36=漫剧、39=真人剧；解析按请求的 tab 类型取对应 tab_item。 */
+    @Test
+    fun tabTypeSelectsMatchingTabItemInFeedResponse() {
+        val comic = JSONObject(response(id = "301", tab = 36))
+        val parsed = RecommendationFeed.parse(comic, "36")
+        assertEquals("301", parsed.first.items.single().id)
+        // 默认 16 找不到 36 的 tab_item，属于格式变化，不能默默返回空。
+        assertThrows(IOException::class.java) { RecommendationFeed.parse(comic) }
+        val mixed = JSONObject(response(id = "302", tab = 16))
+        assertEquals("302", RecommendationFeed.parse(mixed).first.items.single().id)
+    }
+
     /** 冷启动续刷依赖快照往返；异常输入必须被拒绝而不是污染游标。 */
     @Test
     fun cursorSnapshotRoundTripsAndRejectsGarbage() {

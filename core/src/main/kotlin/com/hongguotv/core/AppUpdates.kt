@@ -15,7 +15,11 @@ import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 data class AppUpdate(val versionCode: Long, val versionName: String, val minSdk: Int,
-                     val tag: String, val fileName: String, val size: Long, val sha256: String, val notes: String) {
+                     val tag: String, val fileName: String, val size: Long, val sha256: String, val notes: String,
+                     /** update.json 可选灰度/停更开关：true 时本次不推送（不影响已装版本）。 */
+                     val disabled: Boolean = false,
+                     /** 低于该 versionCode 的旧版已停止支持，提示用户强制升级。 */
+                     val minSupportedVersionCode: Long = 0L) {
     fun newerThan(installed: Long, sdk: Int) = versionCode > installed && minSdk <= sdk
     val downloadUrl get() = "$RELEASES/download/$tag/$fileName"
     companion object {

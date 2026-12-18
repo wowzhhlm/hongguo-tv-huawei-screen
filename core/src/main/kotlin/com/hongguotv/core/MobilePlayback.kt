@@ -22,6 +22,12 @@ internal fun interface MobilePlaybackSigner {
 
 internal object MobilePlayback {
     private const val PRIMARY_MODEL_HOST = "api5-normal-sinfonlinea.fqnovel.com"
+
+    /** 取址路径常量；v1.2.38 契约测试直接引用这些值，避免文档与实现漂移。 */
+    internal const val PATH_MODEL_PLAYER = "/novel/player/multi_video_model/player/v1"
+    internal const val PATH_MODEL_DEFAULT = "/novel/player/multi_video_model/default/v1"
+    internal const val PATH_MODEL_PRELOAD = "/novel/player/multi_video_model/preload/v1"
+
     private val v5Signer = Signer(mobileV5 = true)
     val signer = MobilePlaybackSigner { url, body, _ ->
         val parsed = url.toHttpUrl()
@@ -109,7 +115,26 @@ internal object MobilePlayback {
         cookie: String? = null,
         deviceToken: String? = null,
     ): StreamLadder = modelLadder(id, device, http, signing, now, host,
-        "/novel/player/multi_video_model/default/v1", userAgent, cookie, deviceToken)
+        PATH_MODEL_DEFAULT, userAgent, cookie, deviceToken, stage = "default-model")
+
+    /**
+     * 桌面版 v1.2.38 取流链新增的 `preload/v1` 候选：与 default/v1 同一套
+     * query/body/v5 签名，仅切换路径。桌面版发布说明提到"换用新的取流方式，
+     * 失败时自动退回原来的方式"；这里作为 default 空响应后的下一候选，
+     * 仍保持失败可回退，不影响既有链路。
+     */
+    fun preloadModelLadder(
+        id: String,
+        device: Map<String, String>,
+        http: OkHttpClient,
+        signing: MobilePlaybackSigner,
+        now: Long,
+        host: String = PRIMARY_MODEL_HOST,
+        userAgent: String? = null,
+        cookie: String? = null,
+        deviceToken: String? = null,
+    ): StreamLadder = modelLadder(id, device, http, signing, now, host,
+        PATH_MODEL_PRELOAD, userAgent, cookie, deviceToken, stage = "preload-model")
 
     private fun modelLadder(
         id: String,
@@ -122,6 +147,7 @@ internal object MobilePlayback {
         userAgent: String?,
         cookie: String? = null,
         deviceToken: String? = null,
+        stage: String = "default-model",
     ): StreamLadder {
         require(id.matches(Regex("[0-9]{1,30}")))
         RequestScope.ensureActive()
@@ -158,8 +184,8 @@ internal object MobilePlayback {
             val text = source.readUtf8()
             if (text.isBlank()) {
                 if (!response.header("Retry-After").isNullOrBlank()) throw PlaybackServiceBackoffException()
-                throw EmptyPlaybackResponseException("stage=default-model").apply {
-                    addSuppressed(PlaybackDiagnosticException("default-model=${response.code}/${bytesRead}B"))
+                throw EmptyPlaybackResponseException("stage=$stage").apply {
+                    addSuppressed(PlaybackDiagnosticException("$stage=${response.code}/${bytesRead}B"))
                 }
             }
             val root = try { JSONObject(text) } catch (_: Exception) {

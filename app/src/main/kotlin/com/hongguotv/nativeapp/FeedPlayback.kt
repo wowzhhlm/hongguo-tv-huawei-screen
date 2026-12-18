@@ -202,8 +202,21 @@ internal class PublicFeedBackend(
     ) =
         timed("category") {
             page(category.route, page, cursor) {
-                RecommendationFeed(http, recommendationAccount, cursor, category).page(page)
+                // 2026-12-18 桌面版实抓：漫剧/真人剧不是分类 landpage，而是同一推荐流的
+                // tab_type=36 / 39（与"推荐"16 同一条 feed 管线，桌面版 tab 列表）。
+                RecommendationFeed(
+                    http, recommendationAccount, cursor,
+                    playbackSession = playbackSession,
+                    tabType = categoryFeedTabType(category),
+                ).page(page)
             }
+        }
+
+    private fun categoryFeedTabType(category: DramaCategory): String =
+        when (category) {
+            DramaCategory.COMIC -> "36"
+            DramaCategory.REAL -> "39"
+            DramaCategory.AI -> "16"
         }
 
     override fun catalog(category: DramaCategory, page: Int) =
