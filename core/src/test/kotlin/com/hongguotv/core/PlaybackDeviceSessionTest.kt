@@ -231,6 +231,54 @@ class PlaybackDeviceSessionTest {
     }
 
     @Test
+    fun persistedIdentityIsReusedOnNextColdStartWithoutRegistering() {
+        var registrations = 0
+        val register = { _: OkHttpClient -> DeviceRegister.Registered((333 + ++registrations).toString(), "444") }
+        var stored: PersistedPlaybackIdentity? = null
+        val store = object : PlaybackIdentityStore {
+            override fun load() = stored
+            override fun save(identity: PersistedPlaybackIdentity?) { stored = identity }
+        }
+        val http = OkHttpClient()
+        val first = PlaybackDeviceSession(register)
+        first.installIdentityStore(store)
+        val firstProfile = first.profile(http)
+        assertEquals(1, registrations)
+        assertNotNull(stored)
+        assertEquals(firstProfile.values["device_id"], stored!!.deviceId)
+
+        // 模拟冷启动：全新会话，存储里已有身份，应当直接复用，不再注册。
+        val second = PlaybackDeviceSession(register)
+        second.installIdentityStore(store)
+        val secondProfile = second.profile(http)
+        assertEquals(1, registrations)
+        assertEquals(firstProfile.values["device_id"], secondProfile.values["device_id"])
+        assertEquals(firstProfile.deviceToken, secondProfile.deviceToken)
+    }
+
+    @Test
+    fun rotationClearsPersistedIdentitySoBadDeviceIsNotPermanent() {
+        var registrations = 0
+        val register = { _: OkHttpClient -> DeviceRegister.Registered((333 + ++registrations).toString(), "444") }
+        var stored: PersistedPlaybackIdentity? = null
+        val store = object : PlaybackIdentityStore {
+            override fun load() = stored
+            override fun save(identity: PersistedPlaybackIdentity?) { stored = identity }
+        }
+        val http = OkHttpClient()
+        val session = PlaybackDeviceSession(register)
+        session.installIdentityStore(store)
+        val first = session.profile(http)
+        assertNotNull(stored)
+        assertTrue(session.rotate(http, first))
+        assertEquals(2, registrations)
+        // 轮换后存储应被新身份替换，而不是继续固化旧身份。
+        val after = session.profile(http).values["device_id"]
+        assertNotEquals(first.values["device_id"], after)
+        assertEquals(after, stored!!.deviceId)
+    }
+
+    @Test
     fun cancelledScopeDoesNotSendOrCacheRegistration() {
         var registrations = 0
         val http =

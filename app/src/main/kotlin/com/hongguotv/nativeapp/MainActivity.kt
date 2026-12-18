@@ -627,6 +627,15 @@ class MainActivity : Activity() {
         ContentRepository.deviceStore = PreferencesPlayerDeviceStore(
             getSharedPreferences("native-player-device", MODE_PRIVATE)
         )
+        // 本机自注册身份跨冷启动复用（对齐桌面版长期养熟设备）：推荐画像得以累计，
+        // 避开每次冷启动换新 device_id 导致服务端无法识别的问题。
+        // 注意：这是 TV 自己注册所得身份，与已废弃的外部导入固定身份不同；
+        // 播放失败触发轮换时会自动清除并重新注册，不会把坏身份永久固化。
+        PlaybackDeviceSession.shared.installIdentityStore(
+            PreferencesPlaybackIdentityStore(
+                getSharedPreferences("native-playback-identity", MODE_PRIVATE)
+            )
+        )
         // 备用播放画像的择优结果跨冷启动保留：上次能出播放地址的机型下次首发使用。
         PlaybackDeviceProfiles.store = object : PlaybackProfileStore {
             private val prefs = getSharedPreferences("native-playback-profile", MODE_PRIVATE)

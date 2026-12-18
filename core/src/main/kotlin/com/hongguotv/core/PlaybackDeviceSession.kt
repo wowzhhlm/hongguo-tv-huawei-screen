@@ -147,6 +147,83 @@ class PlaybackDeviceSession(
     @Volatile private var ready: Profile? = null
     /** 已安装桌面端导入身份时固定它：不再匿名注册，也不参与备用设备轮换。 */
     @Volatile private var imported: Boolean = false
+    /** 当前身份是否来自本机持久化；轮换/注册失败时清除存储。 */
+    @Volatile private var persisted: Boolean = false
+    /** 本机自注册身份的持久化存储；App 启动时注入，null 表示不持久化。 */
+    @Volatile private var identityStore: PlaybackIdentityStore? = null
+
+    /** App 启动时注入持久化存储；必须在首次 profile() 之前调用。 */
+    @Synchronized
+    fun installIdentityStore(store: PlaybackIdentityStore) {
+        identityStore = store
+    }
+
+    /**
+     * 冷启动加载本机持久化的自注册身份，跳过匿名注册。
+     * 画像必须与身份保存时一致；若 profileTag 对应的画像已不存在则放弃，重新注册。
+     * 返回是否成功加载。
+     */
+    @Synchronized
+    internal fun restorePersisted(): Boolean {
+        val store = identityStore ?: return false
+        if (ready != null) return false
+        val saved = runCatching { store.load() }.getOrNull() ?: return false
+        val source = PlaybackDeviceProfiles.all.firstOrNull { it.tag == saved.profileTag }
+            ?: PlaybackDeviceProfiles.current()
+        cdid = saved.cdid.ifBlank { UUID.randomUUID().toString() }
+        val values = buildMap {
+            putAll(source.values())
+            put("device_id", saved.deviceId)
+            put("iid", saved.installId)
+            put("cdid", cdid)
+            if (saved.klinkEgdi.isNotBlank()) put("klink_egdi", saved.klinkEgdi)
+        }
+        val cookie = buildList {
+            add("install_id=${saved.installId}")
+            if (saved.ttreq.isNotBlank()) add("ttreq=${saved.ttreq}")
+            if (saved.storeRegion.isNotBlank()) add("store-region=${saved.storeRegion}")
+            add("store-region-src=did")
+        }.joinToString("; ")
+        ready = Profile(
+            values = values,
+            cookie = cookie,
+            profileTag = source.tag,
+            videoUa = source.videoUa,
+            playerUa = source.playerUa,
+            appUa = source.appUa,
+            deviceToken = saved.deviceToken,
+        )
+        persisted = true
+        return true
+    }
+
+    /** 注册成功后把本机身份落盘，供下次冷启动复用。 */
+    @Synchronized
+    private fun persist(device: DeviceRegister.Registered, profile: Profile) {
+        val store = identityStore ?: return
+        if (imported) return
+        val saved = PersistedPlaybackIdentity(
+            deviceId = device.deviceId,
+            installId = device.installId,
+            cdid = cdid,
+            deviceToken = device.deviceToken,
+            klinkEgdi = device.klinkEgdi,
+            openudid = profile.values["openudid"].orEmpty(),
+            ttreq = device.cookies["ttreq"].orEmpty(),
+            storeRegion = device.cookies["store-region"].orEmpty(),
+            profileTag = profile.profileTag,
+            savedAt = System.currentTimeMillis(),
+        )
+        runCatching { store.save(saved) }
+        persisted = true
+    }
+
+    @Synchronized
+    private fun clearPersisted() {
+        persisted = false
+        val store = identityStore ?: return
+        runCatching { store.save(null) }
+    }
 
     /**
      * 安装桌面端已养熟的固定身份，跳过匿名注册。
@@ -180,15 +257,20 @@ class PlaybackDeviceSession(
             deviceToken = identity.deviceToken,
         )
         imported = true
+        clearPersisted()
     }
 
     @Synchronized
     internal fun profile(http: OkHttpClient): Profile {
-        ready?.let {
-            return it
-        }
+        ready?.let { return it }
+        // 冷启动优先复用本机持久化身份（对齐桌面版长期养熟设备），失败再匿名注册。
+        if (restorePersisted()) return checkNotNull(ready)
         if (Thread.currentThread().isInterrupted) throw InterruptedIOException("播放请求已取消")
-        return toProfile(registerDevice(http)).also { ready = it }
+        val device = registerDevice(http)
+        return toProfile(device).also {
+            ready = it
+            persist(device, it)
+        }
     }
 
     internal fun shouldDeferPlaybackPrefetch(now: Long): Boolean =
@@ -231,8 +313,12 @@ class PlaybackDeviceSession(
                 null
             } ?: return failed()
         if (!validDevice(device)) return failed()
+        // 持久化身份被判定失效，清除存储，避免下次冷启动复用坏身份。
+        clearPersisted()
         cdid = UUID.randomUUID().toString()
-        ready = toProfile(device)
+        val profile = toProfile(device)
+        ready = profile
+        persist(device, profile)
         return true
     }
 
@@ -261,8 +347,11 @@ class PlaybackDeviceSession(
             PlaybackDeviceProfiles.rewind(previousIndex)
             return false
         }
+        clearPersisted()
         cdid = UUID.randomUUID().toString()
-        ready = toProfile(device)
+        val profile = toProfile(device)
+        ready = profile
+        persist(device, profile)
         return true
     }
 

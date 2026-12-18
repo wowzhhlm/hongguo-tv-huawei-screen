@@ -123,6 +123,54 @@ class WebLoginTest {
     }
 
     @Test
+    fun statusFourRefreshesQrTokenAndImage() {
+        val tokens = mutableListOf<String>()
+        val login =
+            WebLogin(
+                http { request, response ->
+                    when (request.url.encodedPath) {
+                        "/passport/web/get_qrcode/" -> qr(response)
+                        "/passport/web/check_qrconnect/" -> {
+                            tokens += request.url.queryParameter("token").orEmpty()
+                            """{"message":"success","data":{"status":"4","token":"new-token","qrcode":"bmV3LWltYWdl"}}"""
+                        }
+                        else -> error("Unexpected endpoint")
+                    }
+                }
+            )
+        login.qr()
+        assertEquals(WebLogin.PollState.REFRESH, login.pollState())
+        assertEquals(listOf("test-token"), tokens)
+        assertArrayEquals("new-image".toByteArray(), login.refreshedQr())
+        // 换码后用新 token 继续轮询。
+        login.pollState()
+        assertEquals(listOf("test-token", "new-token"), tokens)
+    }
+
+    @Test
+    fun statusTwoReportsScannedAndCancelledThrows() {
+        val login =
+            WebLogin(
+                http { request, response ->
+                    if (request.url.encodedPath.endsWith("get_qrcode/")) qr(response)
+                    else """{"message":"success","data":{"status":"2"}}"""
+                }
+            )
+        login.qr()
+        assertEquals(WebLogin.PollState.SCANNED, login.pollState())
+
+        val cancelled =
+            WebLogin(
+                http { request, response ->
+                    if (request.url.encodedPath.endsWith("get_qrcode/")) qr(response)
+                    else """{"message":"success","data":{"status":"6"}}"""
+                }
+            )
+        cancelled.qr()
+        assertThrows(java.io.IOException::class.java) { cancelled.pollState() }
+    }
+
+    @Test
     fun confirmationDoesNotForwardSessionToOtherSites() {
         val login =
             WebLogin(

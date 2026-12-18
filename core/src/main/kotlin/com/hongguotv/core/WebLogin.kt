@@ -56,6 +56,9 @@ class WebLogin(http: OkHttpClient) {
 
     data class Qr(val image: ByteArray, val expiresIn: Int, val appUrl: String = "")
 
+    /** 扫码轮询结果；REFRESH 表示服务端要求换一张二维码（桌面版 status=4）。 */
+    enum class PollState { WAITING, SCANNED, REFRESH, CONFIRMED }
+
     private fun call(
         path: String,
         data: Map<String, String>? = null,
@@ -64,7 +67,8 @@ class WebLogin(http: OkHttpClient) {
         val url = (BASE + path).toHttpUrl().newBuilder()
         (mapOf(
                 "aid" to "513755",
-                "passport_jssdk_version" to "3.4.10",
+                // 对齐桌面版已验证成功的官网登录 SDK 版本；3.4.10 在部分鸿蒙客户端不被识别。
+                "passport_jssdk_version" to "2.4.13",
                 "passport_jssdk_type" to "normal",
                 "account_sdk_source" to "web",
                 "is_from_ttaccountsdk" to "1",
@@ -114,13 +118,11 @@ class WebLogin(http: OkHttpClient) {
             .toString()
 
     fun qr(app: QrApp = QrApp.HONGGUO): Qr {
+        // 桌面版已验证成功的实现不带 fp 指纹：该字段是浏览器 WebView 指纹，电视构造的
+        // 等价参数对官网无意义，且实测两种参数生成的二维码内容完全一致。去掉以避免
+        // 服务端把电视会话当成异常浏览器环境。
         val data =
-            checked(
-                call(
-                    "/passport/web/get_qrcode/",
-                    params = mapOf("next" to "$BASE/", "fp" to qrFingerprint()),
-                )
-            )
+            checked(call("/passport/web/get_qrcode/", params = mapOf("next" to "$BASE/")))
         token = data.getString("token")
         val encoded = data.getString("qrcode").substringAfter("base64,")
         val expiry = data.optLong("expire_time", 180)
@@ -134,8 +136,17 @@ class WebLogin(http: OkHttpClient) {
         return Qr(decode64(encoded), seconds, authorizationAppUrl(data.optString("qrcode_index_url"), token, app))
     }
 
-    /** Returns false while awaiting the user's scan/confirmation. */
-    fun poll(): Boolean {
+    /**
+     * 官网扫码轮询，对齐桌面版状态机：
+     * - 1/new：等待扫码
+     * - 2/scanned：已扫待确认
+     * - 4：服务端要求换一张二维码（桌面版会刷新二维码图片并重置 token）
+     * - 3/confirmed：手机已确认，完成授权跳转
+     * - 5/expired、6/cancelled：终止
+     *
+     * REFRESH 时调用方应重新展示 [latestQr] 并重置轮询；CONFIRMED 后 [credentials] 可用。
+     */
+    fun pollState(): PollState {
         check(token.isNotBlank()) { "请先获取二维码" }
         val reply =
             call(
@@ -145,11 +156,34 @@ class WebLogin(http: OkHttpClient) {
         val data = checked(reply)
         val status = data.optString("status")
         if (status in listOf("5", "expired")) throw IOException("二维码已过期，请重新获取")
+        if (status in listOf("6", "cancelled", "rejected")) throw IOException("已取消扫码登录，请重新获取二维码")
+        if (status == "4") {
+            // 桌面版：用新 token 与新二维码替换当前会话；调用方需刷新显示。
+            val newToken = data.optString("token")
+            if (newToken.isBlank()) throw IOException("扫码服务要求刷新二维码但未返回新令牌")
+            token = newToken
+            val encoded = data.optString("qrcode").substringAfter("base64,")
+            if (encoded.isBlank()) throw IOException("扫码服务要求刷新二维码但未返回新图片")
+            latestQrImage = decode64(encoded)
+            return PollState.REFRESH
+        }
+        if (status in listOf("2", "scanned")) return PollState.SCANNED
         if (status in listOf("3", "confirmed")) {
             val redirect = data.optString("redirect_url")
             if (redirect.isNotBlank()) finishRedirect(redirect)
+            return PollState.CONFIRMED
         }
-        return hasSession()
+        return PollState.WAITING
+    }
+
+    /** status=4 刷新后的最新二维码图片；未刷新时为 null。 */
+    @Volatile private var latestQrImage: ByteArray? = null
+    fun refreshedQr(): ByteArray? = latestQrImage
+
+    /** Returns false while awaiting the user's scan/confirmation. */
+    fun poll(): Boolean = when (pollState()) {
+        PollState.CONFIRMED -> hasSession()
+        else -> false
     }
 
     /**

@@ -884,6 +884,21 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         return next to account
     }
 
+    /**
+     * 扫码登录专用校验（对齐桌面版 verify_mobile_session）：确认登录态确实能读手机账号
+     * 的用户信息、观看历史与收藏，避免把只有官网 session 却读不到手机数据的账号写入。
+     */
+    private fun validateQrAccount(web: AccountCredentials): Pair<AccountCredentials, CloudProfile> {
+        val device = client.registerDevice() ?: throw java.io.IOException("账号设备初始化失败")
+        val next = web.copy(deviceId = device.deviceId, installId = device.installId)
+        val account = client.profile(next)
+        runCatching { client.history(next) }
+            .onFailure { throw java.io.IOException("扫码账号暂时无法读取观看历史，请改用手机号登录") }
+        runCatching { client.favorites(next) }
+            .onFailure { throw java.io.IOException("扫码账号暂时无法读取收藏，请改用手机号登录") }
+        return next to account
+    }
+
     private fun acceptAccount(next: AccountCredentials, account: CloudProfile, showResult: Boolean = true) {
         accountRestored = true
         accountRestoreFailed = false
@@ -945,22 +960,17 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         task(
             { login.qr(app) },
             { qr ->
-                // 默认显示服务端原始二维码（https 授权页）：鸿蒙 7 的红果/抖音「扫一扫」会把
-                // 自家域名链接交给自身 WebView，从而带上页面要求的 App UA。自定义深链二维码
-                // 在部分客户端被判为「不支持当前二维码」，故仅作为可切换的备用格式。
-                val serverBitmap =
-                    runCatching {
-                        android.graphics.BitmapFactory.decodeByteArray(qr.image, 0, qr.image.size)
-                    }.getOrNull()
-                val deepBitmap = qr.appUrl.takeIf { it.isNotBlank() }?.let(::qrBitmap)
-                if (serverBitmap == null && deepBitmap == null) {
-                    toast("登录二维码无法显示，请重试")
-                    return@task
-                }
+                // 与桌面版一致：只显示官网 get_qrcode 返回的原始二维码图片，不做任何深链
+                // 改写。深链二维码在鸿蒙 7 被判为「不支持当前二维码」，实测官网原图与桌面版
+                // 生成内容完全一致，是唯一已验证的扫码路径。
                 val size = (300 * activity.resources.displayMetrics.density).toInt()
                 val image =
                     android.widget.ImageView(activity).apply {
-                        setImageBitmap(serverBitmap ?: deepBitmap)
+                        setImageBitmap(
+                            runCatching {
+                                android.graphics.BitmapFactory.decodeByteArray(qr.image, 0, qr.image.size)
+                            }.getOrNull()
+                        )
                         adjustViewBounds = true
                         setBackgroundColor(android.graphics.Color.WHITE)
                         layoutParams =
@@ -968,29 +978,18 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                                 gravity = android.view.Gravity.CENTER_HORIZONTAL
                             }
                     }
-                val toggle =
-                    android.widget.Button(activity).apply {
-                        text = "切换为 App 深链二维码"
-                        isEnabled = deepBitmap != null && serverBitmap != null
-                        setOnClickListener {
-                            val deep = text == "切换为 App 深链二维码"
-                            image.setImageBitmap(if (deep) deepBitmap else serverBitmap)
-                            text = if (deep) "切换为官网二维码" else "切换为 App 深链二维码"
-                        }
-                    }
                 val panel =
                     android.widget.LinearLayout(activity).apply {
                         orientation = android.widget.LinearLayout.VERTICAL
                         setPadding(24, 16, 24, 16)
                         addView(image)
-                        addView(toggle)
                         addView(
                             android.widget.TextView(activity).apply {
                                 text =
                                     if (isDouyin)
-                                        "用手机抖音 App：消息页右上角「+」→ 扫一扫（不要用系统相机）\n扫码后请在手机点「确认登录」\n\n若提示「请用红果 App 扫码」，点上方按钮换成 App 深链二维码再试；仍不行请返回改用「红果 App 扫码」或手机号登录。"
+                                        "用手机红果 App「我的」→ 扫一扫，或抖音 App 内扫一扫\n扫码后请在手机点「确认登录」\n\n抖音如提示「请用红果 App 扫码」，请改用红果 App 扫；仍不行请用手机号 + 验证码登录。"
                                     else
-                                        "用手机红果 App：「我的」右上角「扫一扫」（不要用系统相机）\n扫码后请在手机点「确认登录」\n\n若提示「不支持当前二维码」，点上方按钮换成 App 深链二维码再试；仍不行请返回改用「手机号 + 验证码登录」"
+                                        "用手机红果 App：「我的」右上角「扫一扫」（不要用系统相机）\n扫码后请在手机点「确认登录」\n\n若提示「不支持当前二维码」，请改用「手机号 + 验证码登录」。"
                                 textSize = 18f
                                 gravity = android.view.Gravity.CENTER
                                 setPadding(0, 12, 0, 0)
@@ -1043,7 +1042,21 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                     }
                     worker.execute {
                         val result = runCatching {
-                            if (login.poll()) validateAccount(login.credentials()) else null
+                            when (login.pollState()) {
+                                WebLogin.PollState.REFRESH -> {
+                                    // 桌面版 status=4：服务端要求换码，刷新显示的二维码后继续轮询。
+                                    login.refreshedQr()?.let { data ->
+                                        main.post {
+                                            runCatching {
+                                                android.graphics.BitmapFactory.decodeByteArray(data, 0, data.size)
+                                            }.getOrNull()?.let(image::setImageBitmap)
+                                        }
+                                    }
+                                    null
+                                }
+                                WebLogin.PollState.CONFIRMED -> validateQrAccount(login.credentials())
+                                else -> null
+                            }
                         }
                         main.post {
                             if (cancelled || closed || token != generation) return@post
