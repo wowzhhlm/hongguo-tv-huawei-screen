@@ -715,25 +715,7 @@ constructor(
         // 2026-12-14：`search/tab` 按设备放行。固定 vendor 身份只回 `200 + 0B`，
         // 官网 `/api/search/result` 已被站点 sdk-glue 风控（`HTTP 444`），
         // 因此搜索必须使用与播放同一份注册身份，并回传注册下发的 Cookie。
-        val profile =
-            try {
-                playbackSession.profile(http)
-            } catch (e: PlaybackDeviceRegistrationException) {
-                throw SearchUnavailableException("搜索服务暂时不可用：设备初始化失败，请稍后重试", e)
-            }
-        val values = linkedMapOf<String, String>()
-        values.putAll(profile.values)
-        values.putAll(
-            linkedMapOf(
-                "query" to keyword,
-                "count" to "20",
-                "offset" to ((page - 1) * 20).toString(),
-                "tab_type" to type.searchTab.toString(),
-                "bookshelf_search_plan" to "4",
-                "use_correct" to "true",
-                "user_is_login" to "0",
-            )
-        )
+        var profile = searchProfile()
         val cursor =
             synchronized(searchCursors) {
                 val now = clock()
@@ -745,44 +727,96 @@ constructor(
             }
         if (type == ContentType.COMIC && page > 1 && cursor == null)
             throw SearchSessionExpiredException()
-        cursor?.let {
-            if (it.searchId.isNotBlank()) values["search_id"] = it.searchId
-            if (it.passback.isNotBlank()) values["passback"] = it.passback
-            it.offset
-                ?.takeIf { offset -> offset >= 0 }
-                ?.let { offset -> values["offset"] = offset.toString() }
-        }
-        val signed =
-            profile.v5Signer(clock, profile.values).signPlayback(
-                "https://api5-normal-sinfonlinea.fqnovel.com/reading/bookapi/search/tab/v",
-                values,
-                now = clock(),
-            )
-        val headers =
-            LinkedHashMap(signed.headers).apply {
-                put("User-Agent", profile.videoUa)
-                if (profile.cookie.isNotBlank()) put("Cookie", profile.cookie)
-            }
-        val raw =
-            try {
-                text(signed.url, signed.copy(headers = headers))
-            } catch (e: ContentHttpException) {
-                // 平台风控会直接断连（444），不要把状态码原样抛给遥控界面。
-                throw SearchUnavailableException(
-                    if (e.statusCode == 444) "搜索服务暂时不可用，请稍后重试"
-                    else "搜索服务暂时不可用（HTTP ${e.statusCode}），请稍后重试",
-                    e,
+        for (attempt in 0..1) {
+            val values = linkedMapOf<String, String>()
+            values.putAll(profile.values)
+            values.putAll(
+                linkedMapOf(
+                    "query" to keyword,
+                    "count" to "20",
+                    "offset" to ((page - 1) * 20).toString(),
+                    "tab_type" to type.searchTab.toString(),
+                    "bookshelf_search_plan" to "4",
+                    "use_correct" to "true",
+                    "user_is_login" to "0",
                 )
+            )
+            cursor?.let {
+                if (it.searchId.isNotBlank()) values["search_id"] = it.searchId
+                if (it.passback.isNotBlank()) values["passback"] = it.passback
+                it.offset
+                    ?.takeIf { offset -> offset >= 0 }
+                    ?.let { offset -> values["offset"] = offset.toString() }
             }
-        // 与官网搜索共用同一解析器：高亮标题去标签、id 校验、has_more 多形态、
-        // 以及无匹配词时的关键词过滤都只有一份口径，避免「有些词搜出来是空的」。
-        val parsed = SearchPayload.parse(raw, type, keyword)
-        synchronized(searchCursors) {
-            searchCursors[Triple(type, keyword, page)] =
-                SearchCursor(parsed.searchId, parsed.passback, parsed.nextOffset, clock())
-            while (searchCursors.size > 100) searchCursors.remove(searchCursors.keys.first())
+            val signed =
+                profile.v5Signer(clock, profile.values).signPlayback(
+                    "https://api5-normal-sinfonlinea.fqnovel.com/reading/bookapi/search/tab/v",
+                    values,
+                    now = clock(),
+                )
+            val headers =
+                LinkedHashMap(signed.headers).apply {
+                    put("User-Agent", profile.videoUa)
+                    if (profile.cookie.isNotBlank()) put("Cookie", profile.cookie)
+                }
+            val raw =
+                try {
+                    text(signed.url, signed.copy(headers = headers))
+                } catch (e: ContentHttpException) {
+                    // 平台风控会直接断连（444），不要把状态码原样抛给遥控界面。
+                    throw SearchUnavailableException(
+                        if (e.statusCode == 444) "搜索服务暂时不可用，请稍后重试"
+                        else "搜索服务暂时不可用（HTTP ${e.statusCode}），请稍后重试",
+                        e,
+                    )
+                }
+            // 搜索接口对「设备身份未被当前节点放行」回 HTTP 200 + 0 字节。
+            // 同身份继续重放只会继续空响应；换一套新注册的红果身份（aid=8662）再试一次。
+            if (raw.isBlank()) {
+                if (attempt == 0) {
+                    val renewed = renewSearchProfile(profile)
+                    if (renewed != null) {
+                        profile = renewed
+                        continue
+                    }
+                }
+                throw SearchUnavailableException("搜索服务返回空内容，请稍后重试；这不一定是电视网络故障")
+            }
+            // 与官网搜索共用同一解析器：高亮标题去标签、id 校验、has_more 多形态、
+            // 以及无匹配词时的关键词过滤都只有一份口径，避免「有些词搜出来是空的」。
+            val parsed = SearchPayload.parse(raw, type, keyword)
+            synchronized(searchCursors) {
+                searchCursors[Triple(type, keyword, page)] =
+                    SearchCursor(parsed.searchId, parsed.passback, parsed.nextOffset, clock())
+                while (searchCursors.size > 100) searchCursors.remove(searchCursors.keys.first())
+            }
+            return CatalogPage(parsed.items, parsed.hasMore && page < 100)
         }
-        return CatalogPage(parsed.items, parsed.hasMore && page < 100)
+        throw SearchUnavailableException("搜索服务返回空内容，请稍后重试；这不一定是电视网络故障")
+    }
+
+    /** 搜索只认红果（aid=8662）身份；当前若停留在番茄备份源，先切回红果画像。 */
+    private fun searchProfile(): PlaybackDeviceSession.Profile {
+        val profile =
+            try {
+                playbackSession.profile(http)
+            } catch (e: PlaybackDeviceRegistrationException) {
+                throw SearchUnavailableException("搜索服务暂时不可用：设备初始化失败，请稍后重试", e)
+            }
+        if (profile.values["aid"] == "8662") return profile
+        if (playbackSession.rotateTo(http, "hongguo-74932")) {
+            return playbackSession.profile(http)
+        }
+        return profile
+    }
+
+    /** 搜索身份不被放行（空正文）时重新注册一套红果匿名身份；失败返回 null。 */
+    private fun renewSearchProfile(current: PlaybackDeviceSession.Profile): PlaybackDeviceSession.Profile? {
+        val switched =
+            runCatching { playbackSession.rotateTo(http, "hongguo-74932") }.getOrDefault(false) ||
+                runCatching { playbackSession.rotate(http, current) }.getOrDefault(false)
+        if (!switched) return null
+        return runCatching { playbackSession.profile(http) }.getOrNull()
     }
 
     private val producerCredits = linkedMapOf<String, Producer>()

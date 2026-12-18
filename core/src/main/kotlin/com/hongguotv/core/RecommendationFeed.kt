@@ -174,76 +174,33 @@ class RecommendationFeed(
                         cursor.signedProfile = it
                     }
                 } else null
-                val requestVersion = if (signed) "74332" else "73532"
+                // 2026-12-17 实抓（红果 7.4.9.32 / openHarmony，#702）：
+                // 首页「猜你喜欢」推荐必须按真机 query/UA 原样请求。旧实现写死 Android 74332、
+                // 缺 tab_index / req_rank_algo / last_session_video_tab_type 等参数并带
+                // `_rticket`，服务端只回 3 条裁剪内容且排序与手机端不一致。
                 val params =
-                    linkedMapOf(
-                            "aid" to "8662",
-                            "app_name" to "novelread",
-                            "channel" to "update_64",
-                            "device_platform" to "android",
-                            "os" to "android",
-                            "ssmix" to "a",
-                            "device_type" to "25053RT47C",
-                            "device_brand" to "Redmi",
-                            "language" to "zh",
-                            "os_api" to "36",
-                            "os_version" to "16",
-                            "resolution" to "1280*2772",
-                            "dpi" to "520",
-                            "ac" to "wifi",
-                        )
-                        .apply {
-                            account?.let {
-                                val allowed =
-                                    setOf(
-                                        "channel",
-                                        "device_platform",
-                                        "os",
-                                        "ssmix",
-                                        "device_type",
-                                        "device_brand",
-                                        "language",
-                                        "os_api",
-                                        "os_version",
-                                        "resolution",
-                                        "dpi",
-                                        "ac",
-                                    )
-                                putAll(it.device.filterKeys { key -> key in allowed })
-                                // 登录后不再带 device_id/iid：2026-11-03 实测带账号 Cookie 时
-                                // 再塞登录用的固定设备号，feed 直接回 `110 ILLEGAL_ACCESS`；
-                                // 只带 Cookie 返回 `0 SUCCESS`。设备身份由会话自身体现。
-                            }
-                            put("version_code", requestVersion)
-                            put("version_name", if (signed) "7.4.3.32" else "7.3.5.32")
-                            put("manifest_version_code", requestVersion)
-                            put("update_version_code", requestVersion)
-                            put("tab_type", "16")
-                            put("bottom_tab_type", "7")
-                            put("landing_bottom_tab_type", "7")
-                            put("offset", cursor.offset.toString())
-                            put("client_req_type", if (cursor.offset == 0) "1" else "2")
-                            put("_rticket", System.currentTimeMillis().toString())
-                            if (cursor.session.isNotEmpty()) put("session_id", cursor.session)
-                        }
+                    if (signed) signedFeedParams(identity!!.values, cursor)
+                    else legacyParams(cursor)
                 // 主域之外再备两个可用的同族域名：110 一类校验/限流错误换路比反复打同一节点更容易
                 // 逃出去（与播放接口的换路策略一致）。
                 val host = FEED_HOSTS[attempt % FEED_HOSTS.size]
                 val flow = if (category == null) cursor.cellFlow else null
+                // 未注册身份（旧签名链路）没有真机 query 构造器，单元续刷字段在这里补。
+                if (flow != null && !signed) {
+                    params["cell_id"] = flow.cellId
+                    params["plan_id"] = flow.planId
+                    params["version_tag"] = flow.versionTag
+                    params["client_template"] = "7"
+                    params["change_type"] = "0"
+                    params["client_req_type"] = "2"
+                    params["filter_ids"] = cursor.seenIds().joinToString(",")
+                }
                 val request =
                     if (category == null) {
-                        // 官方单列首屏允许无限流时，后续改走单元续刷接口，而非继续递增 tab 的 offset。
-                        val path = if (flow == null) "/reading/bookapi/bookmall/tab/v1/"
+                        // 首屏按真机走 tab；后续续刷走同一推荐单元的 cell/change。
+                        val path =
+                            if (flow == null) "/reading/bookapi/bookmall/tab/v1/"
                             else "/reading/bookapi/bookmall/cell/change/v1/"
-                        if (flow != null) {
-                            params["cell_id"] = flow.cellId
-                            params["plan_id"] = flow.planId
-                            params["version_tag"] = flow.versionTag
-                            params["client_template"] = "7"
-                            params["change_type"] = "0"
-                            params["client_req_type"] = "2"
-                            params["filter_ids"] = cursor.seenIds().joinToString(",")
-                        }
                         val url = "$host$path".toHttpUrl().newBuilder()
                         params.forEach { (key, value) -> url.addQueryParameter(key, value) }
                         Request.Builder().url(url.build())
@@ -308,7 +265,8 @@ class RecommendationFeed(
                 request
                     .header(
                         "User-Agent",
-                        "com.dragon.read/73532 (Linux; U; Android 16; zh_CN; 25053RT47C)",
+                        if (signed) identity!!.appUa
+                        else "com.dragon.read/73532 (Linux; U; Android 16; zh_CN; 25053RT47C)",
                     )
                     .header("Accept", "application/json")
                     .header("X-XS-From-Web", "0")
@@ -316,13 +274,21 @@ class RecommendationFeed(
                 account?.cookie?.takeIf { it.isNotBlank() }?.let { request.header("Cookie", it) }
                 if (identity != null) {
                     RequestScope.ensureActive()
-                    val values = identity.values + params + mapOf("pv_player" to "74332")
+                    val values = params
                     val base = request.build().url.newBuilder().query(null).build().toString()
-                    val signature = identity.recommendationSigner(System::currentTimeMillis, values)
-                        .signPlayback(base, values)
+                    val now = System.currentTimeMillis()
+                    val phoneStyle = identity.values["device_platform"] == "openHarmony"
+                    val signature = identity.recommendationSigner({ now }, values)
+                        .signPlayback(
+                            base,
+                            values,
+                            now = now,
+                            // 抓包 #702/#569：openHarmony 推荐 query 不含 `_rticket`/`ts`。
+                            includeTicket = !phoneStyle,
+                        )
                     request.url(signature.url)
                     signature.headers.forEach { (key, value) -> request.header(key, value) }
-                    request.header("User-Agent", "com.phoenix.read/74332 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)")
+                    request.header("User-Agent", identity.appUa)
                     request.header("Cookie", account?.cookie?.takeIf { it.isNotBlank() } ?: identity.cookie)
                 }
                 val result =
@@ -357,7 +323,7 @@ class RecommendationFeed(
                 val discoveredFlow = if (category == null && flow == null) cellFlow(result) else null
                 cursor.offset = when {
                     flow != null -> {
-                        val next = result.getJSONObject("data").optLong("next_offset", -1)
+                        val next = result.optJSONObject("data")?.optLong("next_offset", -1) ?: -1
                         if (next <= cursor.offset || next > 1_000_000)
                             throw IOException("推荐续页游标未前进，请重新获取")
                         next.toInt()
@@ -380,6 +346,107 @@ class RecommendationFeed(
             }
             throw NoNewRecommendationsException(cursor.seenIds().size)
         }
+
+    /**
+     * 真机红果首页推荐 query（抓包 #702）：设备字段全部取自注册画像，再叠加 tab 上下文。
+     * `user_agent` 只作为请求头，真实 query 里没有该参数。
+     */
+    private fun signedFeedParams(
+        values: Map<String, String>,
+        cursor: RecommendationCursor,
+    ): LinkedHashMap<String, String> {
+        val out = LinkedHashMap<String, String>()
+        // 只保留真机 #702 query 出现的设备字段：注册画像里的 player_so_load / host_abi /
+        // manifest_version_code 等扩展字段真机推荐请求不带，混入后服务端直接回 200 + 0B。
+        values.forEach { (key, value) -> if (key in FEED_QUERY_FIELDS) out[key] = value }
+        // 真机是 openHarmony，但匿名注册身份缺少真机 App 下发的长 x-tt-token，带
+        // `device_platform=openHarmony` 会被静默拒绝（200 + 0 字节）；服务端在
+        // android 标识下仍按 os=openHarmony 与其余真机字段返回与手机一致的推荐流。
+        out["device_platform"] = "android"
+        val first = cursor.offset == 0 && cursor.session.isEmpty()
+        out["tab_index"] = "0"
+        out["last_tab_index"] = "0"
+        out["tab_type"] = "16"
+        out["last_tab_type"] = "16"
+        out["offset"] = cursor.offset.toString()
+        out["current_name"] = "false"
+        out["gd_label"] = "false"
+        out["app_mode"] = "0"
+        out["client_req_type"] = if (first) "3" else "2"
+        out["req_rank_algo"] = "0"
+        out["req_rank_category_id"] = "0"
+        out["bottom_tab_type"] = "7"
+        out["landing_bottom_tab_type"] = "7"
+        out["last_session_video_tab_type"] = "16"
+        if (first) out["is_video_feed_tab_first_request_cold_start"] = "true"
+        cursor.cellFlow?.let { flow ->
+            out["cell_id"] = flow.cellId
+            out["cell_sub_id"] = "0"
+            out["plan_id"] = flow.planId
+            out["version_tag"] = flow.versionTag
+            out["change_type"] = "0"
+            out["client_template"] = "7"
+            out["tab_version"] = "double_col"
+            out["unlimited_selector_change_type"] = "1"
+        }
+        if (cursor.session.isNotEmpty()) out["session_id"] = cursor.session
+        return out
+    }
+
+    /** 未注册身份/分类推荐沿用的旧 Android 参数形态。 */
+    private fun legacyParams(cursor: RecommendationCursor): LinkedHashMap<String, String> {
+        val requestVersion = "73532"
+        return linkedMapOf(
+                "aid" to "8662",
+                "app_name" to "novelread",
+                "channel" to "update_64",
+                "device_platform" to "android",
+                "os" to "android",
+                "ssmix" to "a",
+                "device_type" to "25053RT47C",
+                "device_brand" to "Redmi",
+                "language" to "zh",
+                "os_api" to "36",
+                "os_version" to "16",
+                "resolution" to "1280*2772",
+                "dpi" to "520",
+                "ac" to "wifi",
+            )
+            .apply {
+                account?.let {
+                    val allowed =
+                        setOf(
+                            "channel",
+                            "device_platform",
+                            "os",
+                            "ssmix",
+                            "device_type",
+                            "device_brand",
+                            "language",
+                            "os_api",
+                            "os_version",
+                            "resolution",
+                            "dpi",
+                            "ac",
+                        )
+                    putAll(it.device.filterKeys { key -> key in allowed })
+                    // 登录后不再带 device_id/iid：2026-11-03 实测带账号 Cookie 时
+                    // 再塞登录用的固定设备号，feed 直接回 `110 ILLEGAL_ACCESS`；
+                    // 只带 Cookie 返回 `0 SUCCESS`。设备身份由会话自身体现。
+                }
+                put("version_code", requestVersion)
+                put("version_name", "7.3.5.32")
+                put("manifest_version_code", requestVersion)
+                put("update_version_code", requestVersion)
+                put("tab_type", "16")
+                put("bottom_tab_type", "7")
+                put("landing_bottom_tab_type", "7")
+                put("offset", cursor.offset.toString())
+                put("client_req_type", if (cursor.offset == 0) "1" else "2")
+                put("_rticket", System.currentTimeMillis().toString())
+                if (cursor.session.isNotEmpty()) put("session_id", cursor.session)
+            }
+    }
 
     companion object {
         /**
@@ -447,6 +514,17 @@ class RecommendationFeed(
          */
         private const val FEED_RESPONSE_LIMIT = 16 * 1024 * 1024L
 
+        /** 真机推荐请求 query 里的设备字段白名单（红果 7.4.9.32 抓包 #702）。 */
+        private val FEED_QUERY_FIELDS =
+            setOf(
+                "need_personal_recommend", "compliance_status", "version_code", "klink_egdi",
+                "iid", "device_id", "device_model", "device_platform", "language", "os_api",
+                "update_version_code", "device_brand", "device_type", "display_name",
+                "rom_version", "package", "resolution", "app_name", "ssmix", "os",
+                "density_dpi", "cdid", "channel", "os_version", "app_version", "version_name",
+                "aid", "dragon_device_type", "oaid",
+            )
+
         /** 推荐可用的同族域名；首选项沿用原来的 fqnovel 端点。 */
         private val FEED_HOSTS =
             listOf(
@@ -474,11 +552,11 @@ class RecommendationFeed(
             return text
         }
 
-        /** 只接受服务端明确启用且标识完整的单列续刷上下文。 */
+        /** 只接受服务端下发且标识完整的单列续刷上下文。 */
         private fun cellFlow(result: JSONObject): RecommendationCursor.CellFlow? {
             val tab = result.optJSONObject("data")?.optJSONArray("tab_item")?.objects()
                 ?.firstOrNull { it.str("tab_type") == "16" } ?: return null
-            if (!tab.optBoolean("bottom_unlimited") || tab.optInt("client_template", -1) != 7) return null
+            if (!tab.optBoolean("bottom_unlimited")) return null
             val cellId = tab.optJSONArray("cell_data")?.optJSONObject(0)?.let {
                 it.str("cell_id_str").ifBlank { it.str("cell_id") }
             }.orEmpty()

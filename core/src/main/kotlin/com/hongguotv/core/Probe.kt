@@ -81,6 +81,10 @@ fun main(args: Array<String>) {
         playMatrix(args)
         return
     }
+    if (args.contains("--feed-probe")) {
+        feedProbe()
+        return
+    }
     if (args.contains("--model-probe")) {
         modelProbe(args)
         return
@@ -2848,6 +2852,44 @@ private fun feedSeriesScan(repo: ContentRepository, args: Array<String>) {
  * 走的是生产代码路径（[ContentRepository.detail] + [ContentRepository.streamLadderVideoTab]），
  * 失败项会同时打印上游是否给出了分集、模型里有哪些编码，便于区分「上游无源」与「解析过滤」。
  */
+/** 真实注册身份的首页推荐逐页诊断：核对与手机端一致的条数、字段与续页游标。 */
+private fun feedProbe() {
+    val http =
+        OkHttpClient.Builder()
+            .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .callTimeout(45, java.util.concurrent.TimeUnit.SECONDS)
+            .cookieJar(MemoryCookies())
+            .build()
+    val session = PlaybackDeviceSession()
+    val cursor = RecommendationCursor()
+    val feed = RecommendationFeed(http, cursor = cursor, playbackSession = session)
+    try {
+        for (p in 1..3) {
+            val page = feed.page(p)
+            val flow = cursor.cellFlow
+            println(
+                "feed page=$p items=${page.items.size} hasMore=${page.hasMore} " +
+                    "flow=${flow?.let { "${it.cellId}/${it.planId}/${it.versionTag}" }} " +
+                    "nextOffset=${cursor.offset} session=${cursor.session.take(16)}"
+            )
+            println(
+                "  titles=" +
+                    page.items.take(4).joinToString(" | ") {
+                        it.title.take(18) + if (it.vertical) " [V]" else " [H]"
+                    }
+            )
+            println("  covers=" + page.items.take(2).joinToString(" | ") { it.cover.take(110) })
+            if (!page.hasMore) break
+        }
+    } catch (e: Exception) {
+        println("feed-probe failed: ${e::class.java.simpleName}: ${e.message}")
+    } finally {
+        http.connectionPool.evictAll()
+        http.dispatcher.executorService.shutdown()
+    }
+}
+
 private fun feedScan(repo: ContentRepository, args: Array<String>) {
     val at = args.indexOf("--feed-scan")
     val limit = args.getOrNull(at + 1)?.toIntOrNull()?.coerceIn(1, 40) ?: 10

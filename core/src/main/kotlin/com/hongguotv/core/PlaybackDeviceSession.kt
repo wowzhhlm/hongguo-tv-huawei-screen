@@ -71,6 +71,8 @@ class PlaybackDeviceSession(
         /** 与注册画像一致的 UA；播放请求头必须用它们，否则版本/机型自相矛盾。 */
         val videoUa: String = VendorConstants.VIDEO_UA,
         val playerUa: String = VendorConstants.PLAYER_UA,
+        /** 内容/推荐接口 UA（红果抓包 #702 为 com.phoenix.read.next/74932 ... OpenHarmony 7）。 */
+        val appUa: String = VendorConstants.APP_UA,
         /** 桌面端导入身份的 device_token；请求头需要回传。 */
         val deviceToken: String = "",
     ) {
@@ -174,6 +176,7 @@ class PlaybackDeviceSession(
             profileTag = source.tag,
             videoUa = source.videoUa,
             playerUa = source.playerUa,
+            appUa = source.appUa,
             deviceToken = identity.deviceToken,
         )
         imported = true
@@ -313,6 +316,7 @@ class PlaybackDeviceSession(
             profileTag = source.tag,
             videoUa = source.videoUa,
             playerUa = source.playerUa,
+            appUa = source.appUa,
             // 注册响应下发的 device_token 必须随播放请求回传（旧实现丢弃了它，所有请求 token 为空）。
             deviceToken = device.deviceToken,
         )

@@ -920,14 +920,38 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         )
     }
 
+    /** 用 ZXing 把登录深链编码成二维码；内容过长或编码失败时返回 null，回退服务端图片。 */
+    private fun qrBitmap(text: String, size: Int = 720): android.graphics.Bitmap? =
+        runCatching {
+            val matrix =
+                com.google.zxing.qrcode.QRCodeWriter()
+                    .encode(text, com.google.zxing.BarcodeFormat.QR_CODE, size, size)
+            val pixels =
+                IntArray(size * size) { index ->
+                    if (matrix[index % size, index / size]) android.graphics.Color.BLACK
+                    else android.graphics.Color.WHITE
+                }
+            android.graphics.Bitmap.createBitmap(
+                pixels,
+                size,
+                size,
+                android.graphics.Bitmap.Config.ARGB_8888,
+            )
+        }.getOrNull()
+
     private fun qrLogin(app: WebLogin.QrApp = WebLogin.QrApp.HONGGUO) {
         val isDouyin = app == WebLogin.QrApp.DOUYIN
         val login = WebLogin(http)
         task(
-            { login.qr() },
+            { login.qr(app) },
             { qr ->
+                // 优先把 App 深链（dragon8662:// / snssdk1128://webview?url=…）编成二维码：
+                // 手机扫码后由对应 App 自己的 WebView 打开扫码页，才会带上页面要求的 App UA
+                // （红果为 `novelread_lynx`）。直接编码 https 页面时，鸿蒙 6 扫码会落到不带该
+                // 标识的容器里，页面永远停在「请打开红果短剧 App 扫一扫」。
                 val bitmap =
-                    android.graphics.BitmapFactory.decodeByteArray(qr.image, 0, qr.image.size)
+                    qr.appUrl.takeIf { it.isNotBlank() }?.let(::qrBitmap)
+                        ?: android.graphics.BitmapFactory.decodeByteArray(qr.image, 0, qr.image.size)
                 if (bitmap == null) {
                     toast("登录二维码无法显示，请重试")
                     return@task
@@ -952,9 +976,9 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                             android.widget.TextView(activity).apply {
                                 text =
                                     if (isDouyin)
-                                        "用手机抖音 App：消息页右上角「+」→ 扫一扫\n扫码后请在手机点「确认登录」\n\n抖音与红果是同一账号，登录后同步观看历史与收藏。\n若抖音提示无法识别，请返回改用「红果 App 扫码」或手机号登录。"
+                                        "用手机抖音 App：消息页右上角「+」→ 扫一扫\n扫码后请在手机点「确认登录」\n\n若抖音显示「请打开红果短剧 App 扫一扫」，说明当前鸿蒙版抖音不识别红果授权码，请返回改用「红果 App 扫码」或手机号登录。"
                                     else
-                                        "用手机红果 App：我的 → 右上角菜单 → 扫一扫\n扫码后请在手机确认登录\n\n鸿蒙 6 若提示“暂不支持该二维码”，请点下方“手机号登录”"
+                                        "用手机红果 App：「我的」右上角「扫一扫」\n扫码后请在手机点「确认登录」\n\n若鸿蒙 6 仍提示「请打开红果短剧 App 扫一扫」，请返回改用「手机号 + 验证码登录」"
                                 textSize = 18f
                                 gravity = android.view.Gravity.CENTER
                                 setPadding(0, 12, 0, 0)

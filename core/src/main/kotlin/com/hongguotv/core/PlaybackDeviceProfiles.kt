@@ -78,7 +78,7 @@ object PlaybackDeviceProfiles {
             "device_brand" to "HUAWEI", "channel" to "huawei_store_8662",
             "os_api" to "26", "os_version" to "7.0.0.111",
             "rom_version" to "LEM-AL50 7.0.0.111(SP10C00E111R1P2)",
-            "resolution" to "1136 * 2690", "dpi" to "500",
+            "resolution" to "1136 * 2690", "dpi" to "500", "density_dpi" to "500",
             "language" to "zh-Hans", "package" to "com.phoenix.read.next",
             "display_name" to "com.phoenix.read.next",
             "dragon_device_type" to "phone", "ssmix" to "a",

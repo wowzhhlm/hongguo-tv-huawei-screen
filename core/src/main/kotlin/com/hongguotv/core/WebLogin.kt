@@ -113,7 +113,7 @@ class WebLogin(http: OkHttpClient) {
             .put("outerHeight", 1080)
             .toString()
 
-    fun qr(): Qr {
+    fun qr(app: QrApp = QrApp.HONGGUO): Qr {
         val data =
             checked(
                 call(
@@ -131,7 +131,7 @@ class WebLogin(http: OkHttpClient) {
                     .coerceAtMost(600)
                     .toInt()
             else expiry.coerceIn(0, 600).toInt()
-        return Qr(decode64(encoded), seconds, authorizationAppUrl(data.optString("qrcode_index_url"), token))
+        return Qr(decode64(encoded), seconds, authorizationAppUrl(data.optString("qrcode_index_url"), token, app))
     }
 
     /** Returns false while awaiting the user's scan/confirmation. */

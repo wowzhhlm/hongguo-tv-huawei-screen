@@ -1270,6 +1270,29 @@ class ContentRepositoryTest {
     }
 
     @Test
+    fun blankSearchResponseRenewsIdentityAndRetriesOnce() {
+        var calls = 0
+        val repo = repository {
+            calls++
+            if (calls == 1) ""
+            else JSONObject().put("code", 0)
+                .put("search_tabs", JSONArray().put(searchTab(29, "1"))).toString()
+        }
+        val page = repo.search("测试")
+        assertEquals(2, calls)
+        assertEquals("1", page.items.single().id)
+    }
+
+    @Test
+    fun repeatedBlankSearchResponseFailsWithActionableMessage() {
+        var calls = 0
+        val repo = repository { calls++; "" }
+        val error = assertThrows(SearchUnavailableException::class.java) { repo.search("测试") }
+        assertEquals(2, calls)
+        assertTrue(error.message!!.contains("搜索服务返回空内容"))
+    }
+
+    @Test
     fun shortHomeStillUsesCategoryAndStopsOnLastPage() {
         val repo = repository { request ->
             assertEquals("1", request.url.queryParameter("tab"))
