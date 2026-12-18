@@ -257,6 +257,20 @@ class MainActivity : Activity() {
     private var prefetchAttempts = 0
     private val homeFeedState = DramaFeedState()
     private var homeFeed: HomeFeedScreen? = null
+    /**
+     * 推荐流专用注册身份（xiaomi14 Android 画像）：服务端按注册画像下发内容类型，
+     * 该画像拿横屏剧流（与桌面版一致）；播放链路仍用 shared 的 openHarmony 身份。
+     * 独立持久化，注册失败时推荐自动回退未签名链路，不影响播放。
+     */
+    private val feedIdentitySession by lazy {
+        PlaybackDeviceSession.forFeedProfile("xiaomi14-73932").also {
+            it.installIdentityStore(
+                PreferencesPlaybackIdentityStore(
+                    getSharedPreferences("native-feed-identity", MODE_PRIVATE)
+                )
+            )
+        }
+    }
     private var catalogShell: CatalogShell? = null
     private var homeFeedIdentity = ""
     private var homeScreen: HomeScreen? = null
@@ -1181,6 +1195,7 @@ class MainActivity : Activity() {
                         account = cloudAccount.recommendationCredentials(),
                         startupCache = cloudAccount.recommendationStartupCache(),
                         recentSources = recentPlaybackSources,
+                        feedSession = feedIdentitySession,
                     ),
                     Media3TrialPlayback(this, library.playbackSpeed, library.frameMode),
                     autoPreview = library.homeAutoplay,
@@ -2499,6 +2514,11 @@ class MainActivity : Activity() {
                         }, selected = library.startupPage)
                     }
                     toggle("随心看自动播放", library.homeAutoplay) { library.homeAutoplay = it }
+                    toggle("推荐页屏蔽竖屏短剧（对齐桌面版）", library.hideVerticalFeed) {
+                        library.hideVerticalFeed = it
+                        homeFeedState.refresh(resetRecommendations = true)
+                        showCatalog()
+                    }
                     val clocks = listOf("关闭", "操作时显示", "始终显示")
                     lateinit var clock: TextView
                     clock = setting("播放时钟  ·  ${clocks[library.clockMode]}") {

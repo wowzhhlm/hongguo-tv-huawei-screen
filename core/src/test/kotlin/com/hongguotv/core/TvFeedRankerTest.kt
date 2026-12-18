@@ -118,3 +118,28 @@ class TvFeedRankerTest {
         assertEquals("42", state.current?.id)
     }
 }
+
+class TvFeedRankerHideVerticalTest {
+    private fun series(id: String, tags: String = "", vertical: Boolean = false) =
+        Series(id, "作品$id", tags = tags, vertical = vertical)
+
+    @Test
+    fun hideVerticalDropsVerticalCandidatesButKeepsFallbackWhenAllVertical() {
+        val items =
+            listOf(
+                series("11", "都市", vertical = true),
+                series("12", "悬疑", vertical = false),
+                series("13", "言情", vertical = true),
+                series("14", "古装", vertical = false),
+            )
+        val pref = TvFeedRanker.Preference(hideVertical = true)
+        assertEquals(listOf("12", "14"), TvFeedRanker.rank(items, pref).map { it.id })
+
+        // 全部是竖屏时不做过滤（降权置底），避免推荐页完全空白。
+        val allVertical = listOf(series("21", "都市", vertical = true), series("22", "悬疑", vertical = true))
+        assertEquals(listOf("21", "22"), TvFeedRanker.rank(allVertical, pref).map { it.id })
+
+        // 默认偏好不过滤，只排序。
+        assertEquals(listOf("12", "14", "11", "13"), TvFeedRanker.rank(items, TvFeedRanker.Preference.EMPTY).map { it.id })
+    }
+}

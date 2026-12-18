@@ -17,6 +17,8 @@ object TvFeedRanker {
         val tagWeights: Map<String, Double> = emptyMap(),
         val watchedIds: Set<String> = emptySet(),
         val hiddenIds: Set<String> = emptySet(),
+        /** 对齐桌面版"不想看的类型"：true 时把竖屏剧从推荐流里直接过滤掉（不只降权）。 */
+        val hideVertical: Boolean = false,
     ) {
         companion object {
             val EMPTY = Preference()
@@ -66,6 +68,12 @@ object TvFeedRanker {
      * 永远返回与输入数量一致的列表，避免候选池被清空。
      */
     fun rank(items: List<Series>, preference: Preference = Preference.EMPTY): List<Series> {
+        // 桌面版同款行为：标记"不想看"的类型从推荐里消失。竖屏过滤开启时直接剔除；
+        // 全部被剔除时保留原列表（降权置底），避免推荐页完全空白。
+        if (preference.hideVertical && items.any { it.vertical }) {
+            val horizontal = items.filterNot { it.vertical }
+            if (horizontal.isNotEmpty()) return rank(horizontal, preference.copy(hideVertical = false))
+        }
         if (items.size <= 1) return items
         return items
             .mapIndexed { index, series ->

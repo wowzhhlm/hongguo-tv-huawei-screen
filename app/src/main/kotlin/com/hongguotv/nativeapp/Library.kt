@@ -58,6 +58,14 @@ class Library(context: Context) {
             viewing = viewing.copy(startupPage = value.coerceIn(0, 8))
             put("startupTab", viewing.startupPage)
         }
+    /** 推荐页是否屏蔽竖屏短剧（对齐桌面版"不想看的类型"体验）。 */
+    var hideVerticalFeed: Boolean
+        get() = viewing.hideVerticalFeed
+        set(value) {
+            viewing = viewing.copy(hideVerticalFeed = value)
+            put("hideVerticalFeed", value)
+        }
+
     var seasonAutoplay: Boolean
         get() = viewing.seasonAutoplay
         set(value) {
@@ -204,7 +212,7 @@ class Library(context: Context) {
             watched = current.watched(),
             hidden = current.hidden(),
             now = now,
-        )
+        ).copy(hideVertical = viewing.hideVerticalFeed)
     }
 
     fun progress(id: String): WatchProgress? = state().progress(id)

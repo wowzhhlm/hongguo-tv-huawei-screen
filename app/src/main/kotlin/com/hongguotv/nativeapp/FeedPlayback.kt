@@ -96,6 +96,11 @@ internal class PublicFeedBackend(
     private val startupCache: FeedStartupCache? = null,
     private val playbackSession: PlaybackDeviceSession = PlaybackDeviceSession.shared,
     private val recentSources: PlaybackSourceCache = PlaybackSourceCache(),
+    /**
+     * 推荐流专用注册身份：xiaomi14 Android 画像 → 服务端下发横屏剧流（桌面版同款）。
+     * 播放/详情仍走 [playbackSession]（openHarmony 真机画像，video_tab 取址可用）。
+     */
+    private val feedSession: PlaybackDeviceSession? = null,
 ) : FeedBackend {
     companion object {
         // Reuse idle public TLS connections across homepage visits. Dispatchers remain per backend,
@@ -191,7 +196,7 @@ internal class PublicFeedBackend(
     override fun recommendations(page: Int, cursor: RecommendationCursor) =
         timed("recommendations") {
             page("recommend", page, cursor) {
-                RecommendationFeed(http, recommendationAccount, cursor, playbackSession = playbackSession).page(page)
+                RecommendationFeed(http, recommendationAccount, cursor, playbackSession = feedSession ?: playbackSession).page(page)
             }
         }
 
@@ -206,7 +211,7 @@ internal class PublicFeedBackend(
                 // tab_type=36 / 39（与"推荐"16 同一条 feed 管线，桌面版 tab 列表）。
                 RecommendationFeed(
                     http, recommendationAccount, cursor,
-                    playbackSession = playbackSession,
+                    playbackSession = feedSession ?: playbackSession,
                     tabType = categoryFeedTabType(category),
                 ).page(page)
             }

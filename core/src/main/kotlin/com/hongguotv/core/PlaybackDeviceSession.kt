@@ -15,6 +15,13 @@ class PlaybackDeviceRegistrationException(cause: Throwable? = null) :
 
 /** Anonymous playback identity. Register once, then keep the same identity across repositories. */
 class PlaybackDeviceSession(
+    /**
+     * 固定注册画像标签；null 表示随全局择优轮换。2026-12-18 实测：服务端按注册画像下发
+     * 推荐内容类型 —— xiaomi14-73932（Android, channel=xiaomi_8662_64）拿横屏剧流（桌面
+     * 版同款），openHarmony 真机画像拿竖屏剧流，与登录 / is_horizontal_screen 等参数无关。
+     * 推荐流专用会话（[forFeedProfile]）固定 xiaomi14；播放链路默认轮换保持不变。
+     */
+    private val pinnedProfileTag: String? = null,
     private val register: (OkHttpClient) -> DeviceRegister.Registered? = { http ->
         // 注册 payload / UA / 版本必须与后续播放请求取自同一套画像，避免混合出矛盾设备。
         val device = PlaybackDeviceProfiles.current().values()
@@ -56,11 +63,59 @@ class PlaybackDeviceSession(
 ) {
     companion object {
         val shared = PlaybackDeviceSession()
+
+        /** 用指定画像完成注册的全流程（klink 优先、老接口兜底）。 */
+        private fun registerWith(profile: PlaybackProfile, http: OkHttpClient): DeviceRegister.Registered? {
+            val device = profile.values()
+            val body = DeviceRegister.payload(device)
+            val transport = http.newBuilder().cookieJar(CookieJar.NO_COOKIES).build()
+            val klinkUrl = DeviceRegister.klinkUrl(device)
+            val klinkRequest = Request.Builder().url(klinkUrl)
+            DeviceRegister.klinkHeaders(body, device, klinkUrl).forEach { (key, value) ->
+                klinkRequest.header(key, value)
+            }
+            klinkRequest.post(body.toRequestBody("application/octet-stream".toMediaType()))
+            val klink = runCatching {
+                RequestScope.execute(transport.newCall(klinkRequest.build())) { response ->
+                    val text = try { cloudResponse(response) } catch (_: EmptyAccountResponseException) {
+                        throw EmptyPlaybackResponseException("stage=register-klink")
+                    }
+                    DeviceRegister.parse(text, response.headers("Set-Cookie"))
+                }
+            }
+            RequestScope.ensureActive()
+            val fromKlink = klink.getOrNull()
+            if (fromKlink != null) return fromKlink
+            val legacy = Request.Builder().url(DeviceRegister.url())
+            DeviceRegister.headers(body, device).forEach { (key, value) -> legacy.header(key, value) }
+            legacy.post(body.toRequestBody("application/octet-stream".toMediaType()))
+            return RequestScope.execute(transport.newCall(legacy.build())) { response ->
+                val text = try { cloudResponse(response) } catch (_: EmptyAccountResponseException) {
+                    throw EmptyPlaybackResponseException("stage=register")
+                }
+                DeviceRegister.parse(text, response.headers("Set-Cookie"))
+            }
+        }
+
+        /**
+         * 推荐流专用会话：固定画像注册。2026-12-18 实测服务端按注册画像下发内容类型，
+         * xiaomi14-73932（Android / channel=xiaomi_8662_64）拿横屏剧流（桌面版同款）；
+         * openHarmony 真机画像拿竖屏剧流。播放链路继续用 [shared]（video_tab 可用）。
+         */
+        fun forFeedProfile(tag: String): PlaybackDeviceSession =
+            PlaybackDeviceSession(
+                register = { http -> registerWith(PlaybackDeviceProfiles.pinned(tag), http) },
+                pinnedProfileTag = tag,
+            )
         private const val EMPTY_MODEL_PREFETCH_PAUSE_MILLIS = 5_000L
     }
 
     /** 画像来源；单测可替换固定画像，避免断言随全局择优状态漂移。 */
     internal var profileSource: () -> PlaybackProfile = { PlaybackDeviceProfiles.current() }
+
+    init {
+        pinnedProfileTag?.let { tag -> profileSource = { PlaybackDeviceProfiles.pinned(tag) } }
+    }
 
     internal data class Profile(
         val values: Map<String, String>,

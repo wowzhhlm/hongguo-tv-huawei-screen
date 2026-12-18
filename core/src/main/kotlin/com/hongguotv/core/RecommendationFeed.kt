@@ -155,6 +155,11 @@ class RecommendationFeed(
     private val playbackSession: PlaybackDeviceSession? = null,
     /** 首页推荐 tab 类型：16=推荐流（现状），26=漫剧流（桌面版同款）。 */
     private val tabType: String = "16",
+    /**
+     * 桌面版 v1.2.38 推荐流实抓：带 `is_horizontal_screen=false` 时服务端只推横屏内容，
+     * 不带该参数时服务端按默认返回大量竖屏短剧。TV 大屏应与桌面版一致，默认开启。
+     */
+    private val horizontalScreen: Boolean = true,
 ) {
     private val accountHttp =
         http.newBuilder().followRedirects(false).followSslRedirects(false).build()
@@ -380,6 +385,12 @@ class RecommendationFeed(
         out["bottom_tab_type"] = "7"
         out["landing_bottom_tab_type"] = "7"
         out["last_session_video_tab_type"] = tabType
+        // 桌面版 v1.2.38 推荐流实抓参数：过滤竖屏内容，只推横屏；并补齐 stream_count /
+        // video_type_preferences_str / has_video_cache 等桌面版同款字段，与服务端返回一致。
+        out["is_horizontal_screen"] = if (horizontalScreen) "false" else "true"
+        out["stream_count"] = "[{\"scene\":\"1\",\"StreamCount\":1,\"StreamType\":\"1\"}]"
+        out["video_type_preferences_str"] = "[]"
+        out["has_video_cache"] = "false"
         if (first) out["is_video_feed_tab_first_request_cold_start"] = "true"
         cursor.cellFlow?.let { flow ->
             out["cell_id"] = flow.cellId

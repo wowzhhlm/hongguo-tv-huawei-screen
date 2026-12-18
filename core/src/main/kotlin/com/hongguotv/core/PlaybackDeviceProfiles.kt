@@ -272,6 +272,10 @@ object PlaybackDeviceProfiles {
         }
     }
 
+    /** 按标签取固定画像；推荐流专用会话用（横屏内容来自 Android xiaomi14 画像注册身份）。 */
+    internal fun pinned(tag: String): PlaybackProfile =
+        all.firstOrNull { it.tag == tag } ?: current()
+
     /** 仅供探针：按标签临时切换到指定画像，便于逐画像对照接口放行情况。 */
     @Synchronized
     internal fun selectForProbe(tag: String) {

@@ -299,7 +299,13 @@ class TvUsabilityTest {
                 if (view is ViewGroup) for (i in 0 until view.childCount) findSwitches(view.getChildAt(i))
             }
             findSwitches(root)
-            val preview = switches.single()
+            // v0.24.24 起设置里有两个开关：随心看自动播放 + 推荐页屏蔽竖屏短剧。
+            assertEquals(2, switches.size)
+            assertTrue(texts(root).any { it.text.toString().startsWith("推荐页屏蔽竖屏短剧") })
+            val preview = switches.first { (it.parent as View === null) ||
+                (it.parent as? android.view.ViewGroup)?.let { p2 ->
+                    (0 until p2.childCount).any { c -> (p2.getChildAt(c) as? android.widget.TextView)?.text?.startsWith("随心看自动播放") == true }
+                } == true }
             val previous = library.homeAutoplay
             (preview.parent as View).performClick()
             assertEquals(!previous, library.homeAutoplay)

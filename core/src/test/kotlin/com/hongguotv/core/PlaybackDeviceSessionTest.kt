@@ -240,7 +240,7 @@ class PlaybackDeviceSessionTest {
             override fun save(identity: PersistedPlaybackIdentity?) { stored = identity }
         }
         val http = OkHttpClient()
-        val first = PlaybackDeviceSession(register)
+        val first = PlaybackDeviceSession(register = register)
         first.installIdentityStore(store)
         val firstProfile = first.profile(http)
         assertEquals(1, registrations)
@@ -248,7 +248,7 @@ class PlaybackDeviceSessionTest {
         assertEquals(firstProfile.values["device_id"], stored!!.deviceId)
 
         // 模拟冷启动：全新会话，存储里已有身份，应当直接复用，不再注册。
-        val second = PlaybackDeviceSession(register)
+        val second = PlaybackDeviceSession(register = register)
         second.installIdentityStore(store)
         val secondProfile = second.profile(http)
         assertEquals(1, registrations)
@@ -266,7 +266,7 @@ class PlaybackDeviceSessionTest {
             override fun save(identity: PersistedPlaybackIdentity?) { stored = identity }
         }
         val http = OkHttpClient()
-        val session = PlaybackDeviceSession(register)
+        val session = PlaybackDeviceSession(register = register)
         session.installIdentityStore(store)
         val first = session.profile(http)
         assertNotNull(stored)
