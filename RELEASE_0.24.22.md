@@ -45,3 +45,13 @@ SHA-256：`1c91bbeaf1e24aa4826046057da0bc09683233b5335ffb24a0122ca273b94a44`
 - `:app:testDebugUnitTest` 380 / 380（更新 `FeedStartupCacheTest` 的详情请求计数）。
 - `:app:assembleRelease` 成功（离线，JDK 17 + Gradle 8.14.3，versionCode 68）。
 - ADB 安装到 192.168.3.83:5555（华为智慧屏 ARIS-770D，Android 12）：`install -r` Success，versionCode 67 → 68。
+
+## 4. GitHub 发布与老版本在线升级实测
+
+- 已同步 main（commit `32dd07eb`）并发布 Release `v0.24.22-huawei-screen`：
+  `hongguo-screen-v0.24.22.apk` + `update.json`，`releases/latest/download/update.json` 已指向 68。
+- 电视实机（ARIS-770D）：卸载 68 → 安装线上 v0.24.20（versionCode 66）→ 设置 → 版本与更新 →
+  「检查更新」→ 显示「正在下载 0.24.22-huawei-screen · x%」→ 系统安装完成 →
+  `dumpsys package` 变为 versionCode 68 / 0.24.22-huawei-screen。
+- 说明：v0.24.21（67）与 v0.24.20（66）走同一份 update.json（68 > 安装版）→ 都会被提示升级；
+  升级不做卸载，数据保留。
