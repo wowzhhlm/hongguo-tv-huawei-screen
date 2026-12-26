@@ -1023,27 +1023,40 @@ constructor(
     fun detail(id: String): Detail = warmDetails.take(id) ?: fetchDetail(id)
 
     /**
-     * 分集详情。优先走 App 详情接口（V6），失败才回退网页 SSR。
+     * 分集详情。优先走桌面版 V38 详情接口，失败再退 App V6 与网页 SSR。
      *
      * 2026-12-03 起网页 `detail` 的 `vid_list` 只返回 3 个 `v1_` 前缀网页播放器编号，
      * 集数也不完整（`accessible_episode_cnt=3` / `episode_cnt=859`）；拿它当分集列表
      * 会在数字校验处失败，表现为「获取分集数据失败」。App 接口返回全量数字 vid。
+     *
+     * 2026-12-27 实网对照：V38 详情形态在服务端偶发 HTTP 200 + 0 字节（匿名身份与登录态均可能命中，
+     * 搜索结果因为没有预热缓存而最先暴露「分集数据异常」）。三个 API 域共用同一签名形态，
+     * 换 host 与时间戳等同一次独立重试；仍空再退 V6 与网页 SSR。
      */
+    private val detailHosts = listOf(
+        "api5-normal-lq.fqnovel.com",
+        "api5-normal-hl.fqnovel.com",
+        "api5-normal-sinfonlinea.fqnovel.com",
+    )
+
     private fun fetchDetail(id: String): Detail {
         require(id.matches(Regex("[0-9]{1,30}")))
-        // 2026-12-18 桌面版 v1.2.38 抓包形态：lq 域 + 28 项 query + gzip 批量 body +
-        // 旧版 medusa/helios（license 1588093228）。旧 v5 形态现网一律回 200+0B。
-        runCatching { fetchDetailV38(id) }.getOrNull()?.let { return it }
+        for (host in detailHosts) {
+            runCatching { fetchDetailV38(id, host) }.getOrNull()?.let { return it }
+            FeedTrace.log("HGDETAIL v38-empty host=$host id=$id")
+        }
         runCatching { fetchDetailV6(id) }.getOrNull()?.let { return it }
+        FeedTrace.log("HGDETAIL v6-empty id=$id")
         return fetchDetailWeb(id)
     }
 
     /** 桌面版 v1.2.38 同款详情请求（2026-12-18 抓包）：成功时返回全量数字分集 vid。 */
-    private fun fetchDetailV38(id: String): Detail {
+    private fun fetchDetailV38(id: String, host: String = DesktopDetailV38.HOST): Detail {
         val identity = playbackSession.existing() ?: playbackSession.profile(http)
-        val request = DesktopDetailV38.request(identity, listOf(id), clock())
+        val request = DesktopDetailV38.request(identity, listOf(id), clock(), host = host)
         val anonymous = http.newBuilder().cookieJar(CookieJar.NO_COOKIES).build()
         val detail = DesktopLinkV6.parseDetail(DesktopLinkV6.fetch(anonymous, request), id)
+        FeedTrace.log("HGDETAIL v38-ok host=$host id=$id episodes=${detail.episodes.size}")
         return Detail(
             Series(
                 id = id,
@@ -1113,8 +1126,10 @@ constructor(
             episodes.isEmpty() ||
                 episodes.any { !it.matches(Regex("[0-9]{1,30}")) } ||
                 episodes.distinct().size != episodes.size
-        )
-            throw IOException("分集数据异常")
+        ) {
+            FeedTrace.log("HGDETAIL web-invalid id=$id count=${episodes.size} first=${episodes.firstOrNull()}")
+            throw IOException("分集数据暂不可用，请稍后重试")
+        }
         return Detail(card(o).copy(id = id), episodes)
     }
 

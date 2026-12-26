@@ -74,6 +74,7 @@ internal object DesktopDetailV38 {
         seriesIds: Collection<String>,
         now: Long,
         withCookie: Boolean = true,
+        host: String = HOST,
     ): Request {
         val values = queryValues(identity)
         val body = gzip(bodyText(seriesIds))
@@ -84,7 +85,7 @@ internal object DesktopDetailV38 {
             val ts = tsBase + offset
             val query = Signer.encode(values + ("_rticket" to ticket.toString()))
             if (signer.branch(query, body, ts) != 0) continue
-            val url = "https://$HOST$PATH?$query"
+            val url = "https://$host$PATH?$query"
             val builder = Request.Builder().url(url)
             builder.header("User-Agent", profile.videoUa)
             builder.header("Accept", "application/json; charset=utf-8,application/x-protobuf")
