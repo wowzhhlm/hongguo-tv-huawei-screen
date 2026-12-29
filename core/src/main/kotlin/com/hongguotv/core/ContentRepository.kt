@@ -4,8 +4,12 @@ package com.hongguotv.core
 // 内容数据访问入口：封装搜索、详情与播放信息请求；界面层通过此处获取内容数据。
 
 import java.io.IOException
+import java.util.Collections
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import okhttp3.Cookie
 import okhttp3.CookieJar
@@ -593,16 +597,58 @@ constructor(
                 "$site/incent_resource/suggestion?app_id=8662&web_id=$suggestionWebId&query=${Signer.encode(clean)}&count=8"
             )
         val rows = JSONObject(raw).optJSONArray("suggest_list") ?: throw IOException("搜索联想暂不可用")
-        return rows
-            .objects()
-            .map {
-                it.str("name").ifBlank {
-                    it.optJSONArray("display_words")?.optString(0).orEmpty().trim()
+        val serverWords =
+            rows
+                .objects()
+                .map {
+                    it.str("name").ifBlank {
+                        it.optJSONArray("display_words")?.optString(0).orEmpty().trim()
+                    }
                 }
+                .filter { it.isNotBlank() && it.length <= 80 }
+                .distinct()
+                .take(8)
+        // 3~4 位首字母缩写也用音节扩展补联想，让「YXJ」在候选词里就能看到「阴仙劫」。
+        val query = PinyinInitials.of(clean)
+        val expanded = initialsSuggestAugment(clean, query)
+        return (expanded + serverWords).distinct().take(8)
+    }
+
+    /** 联想词首字母扩展：只用前 10 个高频音节，最多 3 秒，避免逐键输入时拖慢界面。 */
+    private fun initialsSuggestAugment(keyword: String, initials: String): List<String> {
+        if (keyword.length !in 3..4 || initials.length != keyword.length) return emptyList()
+        val expansions = PinyinInitials.expansions(keyword, limit = 10)
+        val pool = Executors.newFixedThreadPool(4)
+        val collected = Collections.synchronizedList(mutableListOf<String>())
+        val futures = mutableListOf<Future<*>>()
+        val deadline = clock() + 3000L
+        for (expanded in expansions) {
+            if (clock() > deadline || collected.size >= 4) break
+            futures += pool.submit {
+                if (clock() > deadline) return@submit
+                runCatching {
+                    val raw =
+                        text(
+                            "$site/incent_resource/suggestion?app_id=8662&web_id=$suggestionWebId" +
+                                "&query=${Signer.encode(expanded)}&count=20",
+                        )
+                    JSONObject(raw).optJSONArray("suggest_list")?.objects().orEmpty().mapNotNull { row ->
+                        row.str("name").takeIf { it.isNotBlank() && it.length <= 80 }
+                    }
+                }.getOrNull()?.let(collected::addAll)
             }
-            .filter { it.isNotBlank() && it.length <= 80 }
-            .distinct()
-            .take(8)
+        }
+        pool.shutdown()
+        val waitUntil = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+        for (future in futures) {
+            val remaining = waitUntil - System.nanoTime()
+            if (remaining <= 0) break
+            runCatching { future.get(remaining, TimeUnit.NANOSECONDS) }
+        }
+        pool.shutdownNow()
+        val matched = collected.distinct().filter { PinyinInitials.of(it).startsWith(initials) }
+        FeedTrace.log("HGSUGGEST initials=$keyword expanded=${futures.size} matched=${matched.size}")
+        return matched.take(4)
     }
 
     /** The public website now loads cross-category results through its JSON endpoint. */
@@ -789,17 +835,117 @@ constructor(
             // 与官网搜索共用同一解析器：高亮标题去标签、id 校验、has_more 多形态、
             // 以及无匹配词时的关键词过滤都只有一份口径，避免「有些词搜出来是空的」。
             val parsed = SearchPayload.parse(raw, type, keyword)
+            val items =
+                if (page == 1 && PinyinInitials.isInitialsQuery(keyword))
+                    initialsSearchAugment(keyword, parsed.items) { expanded ->
+                        searchRaw(expanded, type, profile)
+                    }
+                else parsed.items
             synchronized(searchCursors) {
                 searchCursors[Triple(type, keyword, page)] =
                     SearchCursor(parsed.searchId, parsed.passback, parsed.nextOffset, clock())
                 while (searchCursors.size > 100) searchCursors.remove(searchCursors.keys.first())
             }
-            return CatalogPage(parsed.items, parsed.hasMore && page < 100)
+            return CatalogPage(items, parsed.hasMore && page < 100)
         }
         // App 搜索接口被节点风控回空正文时，改用官网同源的联想接口。它返回完整 video_data
         // （series_id / 标题 / 封面 / 集数），可复用同一解析器，保证用户仍能搜到剧。
-        websiteSearchFallback(keyword, type, page)?.let { return it }
+        val fallback = websiteSearchFallback(keyword, type, page)
+        if (fallback != null) {
+            val items =
+                if (page == 1 && PinyinInitials.isInitialsQuery(keyword))
+                    initialsSearchAugment(keyword, fallback.items) { expanded ->
+                        suggestionCells(expanded).let { cells -> parseCells(cells, type, expanded) }
+                    }
+                else fallback.items
+            return CatalogPage(items, fallback.hasMore)
+        }
+        // 主接口与原始缩写联想均空时，仍尝试音节扩展联想。
+        if (page == 1 && PinyinInitials.isInitialsQuery(keyword)) {
+            val expanded =
+                initialsSearchAugment(keyword, emptyList()) { query ->
+                    suggestionCells(query).let { cells -> parseCells(cells, type, query) }
+                }
+            if (expanded.isNotEmpty()) return CatalogPage(expanded, false)
+        }
         throw SearchUnavailableException("搜索服务返回空内容，请稍后重试；这不一定是电视网络故障")
+    }
+
+    /**
+     * 首字母缩写兜底：服务端缩写索引只覆盖热门剧（`YXJ` 仅回「野心家」等），
+     * 但同一接口支持全拼/音节前缀（`yinxj` / `yinxianjie` 可命中「阴仙劫」）。
+     * 把首字母展开成「音节 + 剩余缩写」并发补查，只保留标题真实拼音首字母命中的结果，
+     * 排在服务端原有结果之前；不影响中文词与全拼查询。
+     */
+    private fun initialsSearchAugment(
+        keyword: String,
+        serverItems: List<Series>,
+        fetch: (String) -> List<Series>,
+    ): List<Series> {
+        val expansions = PinyinInitials.expansions(keyword)
+        if (expansions.isEmpty()) return serverItems
+        val query = PinyinInitials.of(keyword)
+        val pool = Executors.newFixedThreadPool(4)
+        val collected = Collections.synchronizedList(mutableListOf<Series>())
+        val futures = mutableListOf<Future<*>>()
+        val deadline = clock() + 7000L
+        for (expanded in expansions) {
+            val matched = collected.count { PinyinInitials.of(it.title).startsWith(query) }
+            if (clock() > deadline || matched >= 8) break
+            futures += pool.submit {
+                if (clock() > deadline) return@submit
+                runCatching { fetch(expanded) }.getOrNull()?.let(collected::addAll)
+            }
+        }
+        pool.shutdown()
+        val waitUntil = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+        for (future in futures) {
+            val remaining = waitUntil - System.nanoTime()
+            if (remaining <= 0) break
+            runCatching { future.get(remaining, TimeUnit.NANOSECONDS) }
+        }
+        pool.shutdownNow()
+        val matched = collected.distinctBy { it.id }.filter { PinyinInitials.of(it.title).startsWith(query) }
+        val merged = (matched + serverItems).distinctBy { it.id }.take(40)
+        FeedTrace.log("HGSEARCH initials=$keyword expanded=${futures.size} matched=${matched.size} total=${merged.size}")
+        return PinyinInitials.rank(merged, keyword)
+    }
+
+    /** 单次首字母扩展查询：复用与正式搜索相同的注册身份与签名，不改动分页游标。 */
+    private fun searchRaw(
+        keyword: String,
+        type: ContentType,
+        profile: PlaybackDeviceSession.Profile,
+    ): List<Series> {
+        val values = linkedMapOf<String, String>()
+        values.putAll(profile.values)
+        values.putAll(
+            linkedMapOf(
+                "query" to keyword,
+                "tab_name" to "feed",
+                "search_source" to "1",
+                "count" to "0",
+                "offset" to "0",
+                "tab_type" to type.searchTab.toString(),
+                "bookshelf_search_plan" to "4",
+                "use_correct" to "false",
+                "user_is_login" to "0",
+            ),
+        )
+        val signed =
+            profile.v5Signer(clock, profile.values).signPlayback(
+                "https://api5-normal-sinfonlinea.fqnovel.com/reading/bookapi/search/tab/v",
+                values,
+                now = clock(),
+            )
+        val headers =
+            LinkedHashMap(signed.headers).apply {
+                put("User-Agent", profile.videoUa)
+                if (profile.cookie.isNotBlank()) put("Cookie", profile.cookie)
+            }
+        val raw = text(signed.url, signed.copy(headers = headers))
+        if (raw.isBlank()) return emptyList()
+        return runCatching { SearchPayload.parse(raw, type, keyword).items }.getOrDefault(emptyList())
     }
 
     /**
@@ -813,23 +959,38 @@ constructor(
         val queries = linkedSetOf(keyword).apply { if (mainTitle.length >= 2 && mainTitle != keyword) add(mainTitle) }
         val cells = JSONArray()
         for (query in queries) {
-            val raw =
-                runCatching {
-                    text(
-                        "$site/incent_resource/suggestion?app_id=8662&web_id=$suggestionWebId" +
-                            "&query=${Signer.encode(query)}&count=20",
-                    )
-                }.getOrNull() ?: continue
-            val rows = runCatching { JSONObject(raw).optJSONArray("suggest_list") }.getOrNull() ?: continue
-            for (row in rows.objects()) {
-                val video = row.optJSONObject("video_data") ?: continue
-                val id = video.str("series_id")
-                if (!id.matches(Regex("[0-9]{1,30}"))) continue
-                if (video.str("series_title").isBlank()) video.put("series_title", row.str("name"))
-                cells.put(JSONObject().put("video_data", video))
-            }
+            for (cell in suggestionCells(query).objects()) cells.put(cell)
         }
-        if (cells.length() == 0) return null
+        // 主标题过滤能同时保留精确命中与其他季；完整剧名只在没有冒号时使用。
+        val rankKeyword = if (queries.size > 1) mainTitle else keyword
+        val items = parseCells(cells, type, rankKeyword)
+        if (items.isEmpty()) return null
+        return CatalogPage(items, false)
+    }
+
+    /** 官网联想词中含完整 video_data 的条目，组装成 `search/tab` 同形的 data 数组。 */
+    private fun suggestionCells(query: String): JSONArray {
+        val cells = JSONArray()
+        val raw =
+            runCatching {
+                text(
+                    "$site/incent_resource/suggestion?app_id=8662&web_id=$suggestionWebId" +
+                        "&query=${Signer.encode(query)}&count=20",
+                )
+            }.getOrNull() ?: return cells
+        val rows = runCatching { JSONObject(raw).optJSONArray("suggest_list") }.getOrNull() ?: return cells
+        for (row in rows.objects()) {
+            val video = row.optJSONObject("video_data") ?: continue
+            val id = video.str("series_id")
+            if (!id.matches(Regex("[0-9]{1,30}"))) continue
+            if (video.str("series_title").isBlank()) video.put("series_title", row.str("name"))
+            cells.put(JSONObject().put("video_data", video))
+        }
+        return cells
+    }
+
+    private fun parseCells(cells: JSONArray, type: ContentType, keyword: String): List<Series> {
+        if (cells.length() == 0) return emptyList()
         val body =
             JSONObject()
                 .put("code", 0)
@@ -845,11 +1006,7 @@ constructor(
                         ),
                     ),
                 ).toString()
-        // 主标题过滤能同时保留精确命中与其他季；完整剧名只在没有冒号时使用。
-        val rankKeyword = if (queries.size > 1) mainTitle else keyword
-        val parsed = runCatching { SearchPayload.parse(body, type, rankKeyword) }.getOrNull() ?: return null
-        if (parsed.items.isEmpty()) return null
-        return CatalogPage(parsed.items, false)
+        return runCatching { SearchPayload.parse(body, type, keyword).items }.getOrDefault(emptyList())
     }
 
     /** 搜索只认红果（aid=8662）身份；当前若停留在番茄备份源，先切回红果画像。 */

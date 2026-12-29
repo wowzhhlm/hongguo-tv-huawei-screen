@@ -7,6 +7,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.io.IOException
 
 fun main(args: Array<String>) {
+    FeedTrace.sink = { println(it) }
     // 诊断开关：--imported-identity 复现「安装旧桌面导入身份」的共享会话；
     // --profile-tag <tag> 固定画像跑对照组。
     val sharedImported = args.contains("--imported-identity")
