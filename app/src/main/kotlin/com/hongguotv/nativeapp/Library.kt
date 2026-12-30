@@ -66,6 +66,15 @@ class Library(context: Context) {
             put("hideVerticalFeed", value)
         }
 
+    /** 首页推荐模式：default / hot / new。 */
+    var homeFeedMode: String
+        get() = viewing.homeFeedMode
+        set(value) {
+            require(value in setOf("default", "hot", "new"))
+            viewing = viewing.copy(homeFeedMode = value)
+            put("homeFeedMode", value)
+        }
+
     var seasonAutoplay: Boolean
         get() = viewing.seasonAutoplay
         set(value) {

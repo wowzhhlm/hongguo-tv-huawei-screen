@@ -45,6 +45,9 @@ internal class HomeFeedScreen(
     // 推荐候选重排（横屏优先 + 本地偏好）；category=null 表示「推荐」tab。
     // 竖屏屏蔽只在推荐/漫剧生效，真人剧 tab 由调用方给例外；默认保持上游顺序。
     private val rankRecommendations: (List<Series>, DramaCategory?) -> List<Series> = { items, _ -> items },
+    // 首页推荐模式（default / hot / new），由宿主持久化；默认保持上游行为。
+    private val homeMode: () -> String = { "default" },
+    private val onHomeMode: (String) -> Unit = {},
 ) : LinearLayout(activity), Closeable {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newFixedThreadPool(2)
@@ -167,6 +170,8 @@ internal class HomeFeedScreen(
     private val synopsisButton: TextView
     private lateinit var favoriteButton: TextView
     private val recommendButton: TextView
+    private val hotButton: TextView
+    private val newButton: TextView
     private val comicButton: TextView
     private val realButton: TextView
 
@@ -396,17 +401,9 @@ internal class HomeFeedScreen(
         orientation = VERTICAL
         stage.id = View.generateViewId()
         val types = LinearLayout(activity).apply { gravity = Gravity.CENTER }
-        recommendButton =
-            tabButton("推荐") {
-                if (!state.recommendation) {
-                    clearCurrent()
-                    clearCache()
-                    cancelCatalog()
-                    state.recommend()
-                    describe()
-                    if (state.current != null) loadCurrent() else loadPage(false)
-                }
-            }
+        recommendButton = tabButton("推荐") { switchHomeMode("default") }
+        hotButton = tabButton("热度") { switchHomeMode("hot") }
+        newButton = tabButton("上新") { switchHomeMode("new") }
         comicButton = tabButton("漫剧") { changeType(DramaCategory.COMIC) }
         realButton = tabButton("真人剧") { changeType(DramaCategory.REAL) }
         val refresh =
@@ -419,7 +416,7 @@ internal class HomeFeedScreen(
                 describe()
                 loadPage(false, resetSource = restart)
             }
-        val typeChoices = listOf(recommendButton, comicButton, realButton, refresh)
+        val typeChoices = listOf(recommendButton, hotButton, newButton, comicButton, realButton, refresh)
         typeChoices.forEachIndexed { i, b ->
             types.addView(b, lp(-2, dp(38)).apply { if (i > 0) leftMargin = dp(10) })
             b.nextFocusUpId = b.id
@@ -842,10 +839,15 @@ internal class HomeFeedScreen(
         }
         if (!relatedButton.isEnabled && relatedButton.hasFocus()) watchButton.requestFocus()
         favoriteButton.text = state.current?.let { favoriteLabel(it.id) } ?: "账户收藏"
-        recommendButton.isSelected = state.recommendation
+        val mode = homeMode()
+        recommendButton.isSelected = state.recommendation && mode == "default"
+        hotButton.isSelected = state.recommendation && mode == "hot"
+        newButton.isSelected = state.recommendation && mode == "new"
         comicButton.isSelected = !state.recommendation && state.category == DramaCategory.COMIC
         realButton.isSelected = !state.recommendation && state.category == DramaCategory.REAL
         paintTab(recommendButton)
+        paintTab(hotButton)
+        paintTab(newButton)
         paintTab(comicButton)
         paintTab(realButton)
         // 覆盖式布局下作品信息与操作栏互斥，避免两处覆盖层相互遮挡。
@@ -880,7 +882,14 @@ internal class HomeFeedScreen(
                     .joinToString(" · ")
         intro.text =
             series?.description?.ifBlank { "当前剧集自动连续播放，左右切换其他作品。" } ?: "选择漫剧或真人剧，左右换一部，找到想追的故事。"
-        tag.text = if (state.recommendation) "推荐 · 随心看" else "${state.category.label}推荐 · 随心看"
+        tag.text =
+            if (state.recommendation)
+                when (homeMode()) {
+                    "hot" -> "热度推荐 · 随心看"
+                    "new" -> "上新推荐 · 随心看"
+                    else -> "推荐 · 随心看"
+                }
+            else "${state.category.label}推荐 · 随心看"
         paintHeat()
         paintActions()
         if (controlsVisible) paintControls()
@@ -1513,8 +1522,29 @@ internal class HomeFeedScreen(
         paintActions()
     }
 
+    /** 切换首页推荐模式（default / hot / new）：重新取对应数据源并刷新顶部高亮。 */
+    private fun switchHomeMode(mode: String) {
+        if (state.recommendation && homeMode() == mode && state.items.isNotEmpty()) return
+        val wasRecommendation = state.recommendation
+        onHomeMode(mode)
+        clearCurrent()
+        clearCache()
+        cancelCatalog()
+        if (!wasRecommendation) {
+            // 从漫剧/真人剧切回推荐：恢复推荐来源原有缓存页，与既有分类切换语义一致。
+            state.recommend()
+            describe()
+            if (state.current != null) loadCurrent() else loadPage(false)
+            return
+        }
+        state.refresh(restartCurrentSource = true)
+        describe()
+        loadPage(false, resetSource = true)
+    }
+
     private fun changeType(category: DramaCategory) {
         if (!state.recommendation && state.category == category) return
+        onHomeMode("default")
         clearCurrent()
         cancelCatalog()
         state.select(category)

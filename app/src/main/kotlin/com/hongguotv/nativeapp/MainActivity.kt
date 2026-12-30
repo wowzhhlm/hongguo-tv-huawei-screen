@@ -1198,6 +1198,7 @@ class MainActivity : Activity() {
                         recentSources = recentPlaybackSources,
                         feedSession = feedIdentitySession,
                         hideVerticalFeed = { library.hideVerticalFeed },
+                        homeMode = { library.homeFeedMode },
                     ),
                     Media3TrialPlayback(this, library.playbackSpeed, library.frameMode),
                     autoPreview = library.homeAutoplay,
@@ -1233,6 +1234,8 @@ class MainActivity : Activity() {
                         )
                         ranked
                     },
+                    homeMode = { library.homeFeedMode },
+                    onHomeMode = { mode -> library.homeFeedMode = mode },
                 )
             homeFeed = feed
             container.addView(feed, lp(-1, 0).apply { weight = 1f })
@@ -2671,6 +2674,12 @@ class MainActivity : Activity() {
         fromHome: Boolean = false,
         fromPhone: Boolean = false,
     ) {
+        // 预约榜条目尚未上线，服务端没有分集与详情页；直接展示预约信息，
+        // 避免走详情链路最终落到官网 /detail 的 HTTP 404。
+        if (series.reservationOnly) {
+            showReservation(series)
+            return
+        }
         val trial = if (fromHome && resume) homeFeed?.currentPlayback(series.id) else null
         val trialEpisodeId = trial?.episodeId
         val trialSource = trial?.video?.preparedSource()
@@ -2739,13 +2748,48 @@ class MainActivity : Activity() {
                 playEpisode(target.index, target.position, autoplay = detailAutoplay)
             },
             { problem ->
-                error(body, problem) {
-                    if (cloudProgress != null && accountScope != cloudAccount.historyScope)
-                        showCatalog()
-                    else openDetail(series, resume, detailAutoplay, cloudProgress, fromRelated, fromHome, fromPhone)
+                // 兼容历史缓存或卡片未带 reservationOnly 的预约剧：仅在预约榜且确为 404 时分流。
+                if (
+                    rankBrowser.board == RankBoard.SUBSCRIBE &&
+                    problem.message.orEmpty().contains("404")
+                ) {
+                    showReservation(series)
+                } else {
+                    error(body, problem) {
+                        if (cloudProgress != null && accountScope != cloudAccount.historyScope)
+                            showCatalog()
+                        else openDetail(series, resume, detailAutoplay, cloudProgress, fromRelated, fromHome, fromPhone)
+                    }
                 }
             },
         )
+    }
+
+    /** 未上线预约剧的专属页面：展示预约与预计上线信息，不发详情或分集请求。 */
+    private fun showReservation(series: Series) {
+        invalidatePage()
+        releaseCatalogViews()
+        screen = "detail"
+        detail = null
+        pendingDetail = null
+        val body = base(series.title)
+        body.addView(
+            text("预约剧 · 尚未上线", 20f, TvStyle.accent).apply {
+                setTypeface(null, Typeface.BOLD)
+                setPadding(0, dp(24), 0, dp(8))
+            }
+        )
+        val heat = series.heatSummary()
+        if (heat.isNotBlank())
+            body.addView(text(heat, 15f, muted).apply { setPadding(0, 0, 0, dp(12)) })
+        body.addView(
+            text(
+                series.description.ifBlank { "该剧尚未上线，暂无可播放分集，上线后即可观看。" },
+                14f,
+                muted,
+            ).apply { setLineSpacing(dp(3).toFloat(), 1f) }
+        )
+        addButton(body, "返回") { goBack() }.requestFocus()
     }
 
     private fun detailProgress(data: Detail, preferCloud: Boolean = false): WatchProgress? =
@@ -2795,9 +2839,20 @@ class MainActivity : Activity() {
         info.addView(
             text("${data.episodes.size} 集  ·  ${data.series.tags}", 13f, TvStyle.muted).apply {
                 maxLines = 1
-                setPadding(0, dp(8), 0, dp(8))
+                setPadding(0, dp(8), 0, dp(4))
             }
         )
+        // 详情页热度指标：直接取详情响应下发的追剧人数、播放量与热度分；
+        // 都缺失时回退榜单热度文案（均来自服务端真实字段，不编造数值）。
+        data.series.heatSummary().takeIf(String::isNotBlank)?.let { summary ->
+            info.addView(
+                text(summary, 13f, TvStyle.accent).apply {
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(0, 0, 0, dp(6))
+                }
+            )
+        }
         val description = data.series.description.ifBlank { "选择剧集开始观看" }
         val synopsis =
             text(description, 14f, muted).apply {

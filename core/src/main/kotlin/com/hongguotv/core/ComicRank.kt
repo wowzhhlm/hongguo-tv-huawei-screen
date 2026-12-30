@@ -89,6 +89,14 @@ internal object ComicRank {
                                 (0 until minOf(tags.length(), 5)).joinToString(" · ") {
                                     tags.optString(it)
                                 },
+                                heatText = row.str("heatText").ifBlank { row.str("primaryMetricText") },
+                                metricsText =
+                                    listOf(row.str("scoreText"), row.str("favoriteText"), row.str("likeText"))
+                                        .filter(String::isNotBlank)
+                                        .joinToString(" · "),
+                                reservationOnly = row.optBoolean("reservationOnly", false),
+                                expectedPublishText = row.str("expectedPublishText"),
+                                subscribeText = row.str("subscribeText"),
                             )
                         }
                         .filter { it.id.matches(Regex("[0-9]{1,30}")) && it.title.isNotBlank() }

@@ -157,6 +157,10 @@ internal object DesktopLinkV6 {
         val tags: String,
         val episodeCount: Int,
         val episodes: List<String>,
+        /** 追剧（收藏）人数、播放量与热度分，取自详情响应 `video_data`；缺失为 0。 */
+        val followers: Long = 0,
+        val plays: Long = 0,
+        val hotScore: Long = 0,
     )
 
     /** 执行请求并读取模型正文；空正文按可恢复的空响应异常上报。 */
@@ -254,6 +258,9 @@ internal object DesktopLinkV6 {
             tags = tags,
             episodeCount = video.optInt("episode_cnt", episodes.size),
             episodes = episodes,
+            followers = video.optLong("followed_cnt", video.optLong("favorite_cnt", 0)).coerceAtLeast(0),
+            plays = video.optLong("series_play_cnt", 0).coerceAtLeast(0),
+            hotScore = video.optLong("hot_score", 0).coerceAtLeast(0),
         )
     }
 }

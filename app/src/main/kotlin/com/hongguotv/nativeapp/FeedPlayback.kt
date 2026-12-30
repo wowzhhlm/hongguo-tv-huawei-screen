@@ -103,6 +103,8 @@ internal class PublicFeedBackend(
     private val feedSession: PlaybackDeviceSession? = null,
     /** 隐藏竖屏（推荐/漫剧 tab）：请求层直接按 accept 过滤，整页竖屏会自动续读下一页。 */
     private val hideVerticalFeed: () -> Boolean = { false },
+    /** 首页推荐模式：default / hot（热度）/ new（上新）。 */
+    private val homeMode: () -> String = { "default" },
 ) : FeedBackend {
     companion object {
         // Reuse idle public TLS connections across homepage visits. Dispatchers remain per backend,
@@ -127,6 +129,7 @@ internal class PublicFeedBackend(
     private data class CachedTrialHint(val hint: TrialHint, val verifiedAt: Long? = null)
     private val trialHints = linkedMapOf<String, CachedTrialHint>()
     private val startupPages = mutableMapOf<String, CatalogPage>()
+    private val discoveryCursors = mutableMapOf<String, DiscoveryCursor>()
 
     private fun rememberHints(page: CatalogPage): CatalogPage {
         synchronized(trialHints) {
@@ -192,6 +195,7 @@ internal class PublicFeedBackend(
         if (closed.get()) return
         val source = category?.route ?: "recommend"
         synchronized(trialHints) { startupPages.remove(source) }
+        synchronized(discoveryCursors) { discoveryCursors.clear() }
         startupCache?.clearSource(cacheIdentity, source)
     }
 
@@ -205,6 +209,31 @@ internal class PublicFeedBackend(
 
     override fun recommendations(page: Int, cursor: RecommendationCursor) =
         timed("recommendations") {
+            // 热度/上新模式走官方找剧筛选通道（sort=hot_score / online_time），
+            // 与默认 tab36 推荐池隔离，能持续引入新剧；沿用同一横屏过滤口径。
+            val mode = homeMode()
+            if (mode == "hot" || mode == "new") {
+                val sort = if (mode == "hot") "hot_score" else "online_time"
+                val selection = DiscoverySelection(mapOf("sort" to sort))
+                var discoveryCursor =
+                    if (page == 1) null else synchronized(discoveryCursors) { discoveryCursors[mode] }
+                var found = repository.filteredDiscovery(selection, discoveryCursor)
+                // 上新筛选中竖屏占比可能较高；整页被横屏过滤清空时自动续读，避免空页打断连续播放。
+                var extraAttempts = 0
+                while (found.items.filter(horizontalOnly(null)).isEmpty() && found.next != null && extraAttempts < 3) {
+                    discoveryCursor = found.next
+                    found = repository.filteredDiscovery(selection, discoveryCursor)
+                    extraAttempts++
+                }
+                val nextCursor = found.next
+                synchronized(discoveryCursors) {
+                    if (nextCursor != null) discoveryCursors[mode] = nextCursor
+                    else discoveryCursors.remove(mode)
+                }
+                return@timed rememberHints(
+                    CatalogPage(found.items.filter(horizontalOnly(null)), found.next != null)
+                )
+            }
             page("recommend", page, cursor) {
                 // 实测（2026-12-18）：未登录游客的 tab_type=16 匿名推荐首屏 3 条里 2 条竖屏；
                 // 同一注册画像（xiaomi14-73932）下 tab_type=36 的横屏漫剧流匿名 14 条全横屏。

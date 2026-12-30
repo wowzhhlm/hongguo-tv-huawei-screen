@@ -123,6 +123,8 @@ internal object FilteredDiscoveryParser {
                         video.str("video_desc"),
                         video.optInt("episode_cnt").takeIf { it > 0 }?.let { "共 $it 集" }.orEmpty(),
                         tags,
+                        plays = video.optLong("play_cnt", 0).coerceAtLeast(0),
+                        vertical = video.optBoolean("vertical", false),
                     )
                 }
                 .distinctBy { it.id }

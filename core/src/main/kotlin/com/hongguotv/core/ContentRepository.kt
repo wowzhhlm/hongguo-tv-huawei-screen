@@ -72,9 +72,36 @@ data class Series(
     val followers: Long = 0,
     /** 播放量。取自推荐流 `video_detail.series_play_cnt`，未提供时为 0。 */
     val plays: Long = 0,
+    /** 热度分。取自详情响应 `video_data.hot_score`，未提供时为 0。 */
+    val hotScore: Long = 0,
+    /** 榜单热度文案（如「7860万热度」「2424.4万期待」），仅用于展示，不做数值推断。 */
+    val heatText: String = "",
+    /** 榜单补充指标（如「9分 · 90万收藏 · 432.4万点赞」）。 */
+    val metricsText: String = "",
+    /** 预约榜条目尚未上线：没有分集与详情页，不能套用播放详情链路。 */
+    val reservationOnly: Boolean = false,
+    /** 预约榜预计上线文案（如「预计1月15日上线」）。 */
+    val expectedPublishText: String = "",
+    /** 预约榜预约人数文案（如「549.8万人预约」）。 */
+    val subscribeText: String = "",
     /** 视频是否为竖屏画面。推荐流取首集 `video_list[0].vertical`；未提供时按横屏处理。 */
     val vertical: Boolean = false,
 ) {
+    /** 详情页热度摘要：只展示服务端真实提供的指标，全部缺失时返回空串。 */
+    fun heatSummary(): String {
+        val parts = mutableListOf<String>()
+        if (followers > 0) parts += "❤ ${formatHeat(followers)} 追剧"
+        if (plays > 0) parts += "★ ${formatHeat(plays)} 播放"
+        if (hotScore > 0) parts += "热度 ${formatHeat(hotScore)}"
+        if (parts.isEmpty() && heatText.isNotBlank()) parts += heatText
+        if (metricsText.isNotBlank()) parts += metricsText
+        if (reservationOnly) {
+            if (subscribeText.isNotBlank()) parts += subscribeText
+            if (expectedPublishText.isNotBlank()) parts += expectedPublishText
+        }
+        return parts.joinToString("  ·  ")
+    }
+
     fun toJson() =
         JSONObject()
             .put("id", id)
@@ -85,9 +112,24 @@ data class Series(
             .put("tags", tags)
             .put("followers", followers)
             .put("plays", plays)
+            .put("hotScore", hotScore)
+            .put("heatText", heatText)
+            .put("metricsText", metricsText)
+            .put("reservationOnly", reservationOnly)
+            .put("expectedPublishText", expectedPublishText)
+            .put("subscribeText", subscribeText)
             .put("vertical", vertical)
 
     companion object {
+        /** 热度数字：万级保留一位小数，千万级起取整，避免电视屏上出现「1055.2万」这类噪声。 */
+        fun formatHeat(value: Long): String =
+            when {
+                value >= 100_000_000 -> "%.1f亿".format(value / 100_000_000.0)
+                value >= 10_000_000 -> "%d万".format(value / 10_000)
+                value >= 10_000 -> "%.1f万".format(value / 10_000.0)
+                else -> value.toString()
+            }
+
         fun fromJson(o: JSONObject) =
             Series(
                 o.str("id"),
@@ -98,6 +140,12 @@ data class Series(
                 o.str("tags"),
                 followers = o.optLong("followers", 0),
                 plays = o.optLong("plays", 0),
+                hotScore = o.optLong("hotScore", 0),
+                heatText = o.str("heatText"),
+                metricsText = o.str("metricsText"),
+                reservationOnly = o.optBoolean("reservationOnly", false),
+                expectedPublishText = o.str("expectedPublishText"),
+                subscribeText = o.str("subscribeText"),
                 vertical = o.optBoolean("vertical", false),
             )
     }
@@ -1222,6 +1270,9 @@ constructor(
                 description = detail.intro,
                 badge = detail.episodeRightText.ifEmpty { "全 ${detail.episodeCount} 集" },
                 tags = detail.tags,
+                followers = detail.followers,
+                plays = detail.plays,
+                hotScore = detail.hotScore,
             ),
             detail.episodes,
         )
@@ -1267,6 +1318,9 @@ constructor(
                 description = detail.intro,
                 badge = detail.episodeRightText.ifEmpty { "全 ${detail.episodeCount} 集" },
                 tags = detail.tags,
+                followers = detail.followers,
+                plays = detail.plays,
+                hotScore = detail.hotScore,
             ),
             detail.episodes,
         )
