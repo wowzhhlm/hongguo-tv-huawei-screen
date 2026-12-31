@@ -109,6 +109,12 @@ class TvTools(private val activity: Activity) {
             anchor,
         )
 
+    /** 更新当前弹窗正文（剧情简介在详情统计回填后刷新热量数据，不重开弹窗）。 */
+    fun updateMessage(message: String) {
+        val current = dialog?.takeIf { it.isShowing } ?: return
+        current.findViewById<TextView>(android.R.id.message)?.text = message
+    }
+
     fun confirm(title: String, message: String, anchor: View?, action: () -> Unit) {
         val next =
             AlertDialog.Builder(activity)

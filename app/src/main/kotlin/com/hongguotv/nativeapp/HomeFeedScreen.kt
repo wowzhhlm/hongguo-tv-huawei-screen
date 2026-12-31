@@ -118,8 +118,8 @@ internal class HomeFeedScreen(
     private var relatedProbe: Runnable? = null
     private var relatedScope: RequestScope? = null
     private var relatedJob: java.util.concurrent.Future<*>? = null
-    // 简介区热度行：只用服务端真实返回的追剧人数与播放量，任一项取不到就不显示那一项，
-    // 两项都取不到整行隐藏——不编造点赞/收藏总数。
+    // 简介区顶部热度行：收藏（追剧）、播放量、热度分。只用服务端真实返回的值，
+    // 任一项取不到就隐藏那一项，全部取不到整行隐藏——不编造数据。
     private val heatRow = LinearLayout(activity).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -128,6 +128,46 @@ internal class HomeFeedScreen(
     }
     private val favoriteTotalView = label("", 13f, HEAT_FAVORITE)
     private val playTotalView = label("", 13f, HEAT_PLAY)
+    private val hotTotalView = label("", 13f, HEAT_HOT)
+    // 详情返回的统计（收藏/播放/热度）按剧集 id 缓存；推荐流只有播放量，
+    // 详情回来后补全当前卡片，切走再切回也不用重新等待。
+    private data class HeatStats(val followers: Long, val plays: Long, val hotScore: Long)
+    private val detailStats = linkedMapOf<String, HeatStats>()
+    /** 当前打开剧情简介弹窗的剧集 id；详情统计回填时据此刷新弹窗正文。 */
+    private var synopsisFor: String? = null
+    /** 正在拉详情统计的剧集 id，避免重复提交。 */
+    private val detailStatsPending = mutableSetOf<String>()
+
+    /**
+     * 异步补详情统计（收藏人数、播放量、热度分）：找剧池首帧只有播放量，
+     * 回到卡片与剧情简介都靠这次详情返回补齐；失败静默，不影响播放。
+     */
+    private fun fillDetailStats(series: Series) {
+        val targetId = series.id
+        if (detailStats.containsKey(targetId)) return
+        synchronized(detailStatsPending) {
+            if (!detailStatsPending.add(targetId)) return
+        }
+        worker.submit {
+            try {
+                val full = runCatching { backend.detail(series) }.getOrNull() ?: return@submit
+                val stats = full.series
+                if (stats.followers <= 0 && stats.plays <= 0 && stats.hotScore <= 0) return@submit
+                main.post {
+                    if (closed) return@post
+                    detailStats[targetId] = HeatStats(stats.followers, stats.plays, stats.hotScore)
+                    while (detailStats.size > 12) detailStats.remove(detailStats.keys.first())
+                    if (state.current?.id == targetId) paintHeat()
+                    // 简介弹窗开着时同步刷新收藏/播放/热度，不必关掉重开。
+                    if (synopsisFor == targetId && tools.showing) {
+                        (state.current ?: series).let { tools.updateMessage(synopsisBody(it)) }
+                    }
+                }
+            } finally {
+                synchronized(detailStatsPending) { detailStatsPending.remove(targetId) }
+            }
+        }
+    }
 
     private fun probeRelated(series: Series?) {
         relatedProbe?.let(main::removeCallbacks)
@@ -220,24 +260,39 @@ internal class HomeFeedScreen(
         }
 
     /**
-     * 简介区热度行：`❤ 3.9万  ★ 233.6万`。
+     * 顶部热度行：`❤ 3.9万  ★ 233.6万  🔥 8481万`。
      *
-     * 只渲染 `Series.followers` / `Series.plays` 里真实存在的值（0 视为服务端未提供），
-     * 两项都缺就整行隐藏。旧版右侧竖排「评 / 藏」栏已按实机反馈移除。
+     * 优先用详情返回的统计，缺失时退回推荐流字段；值为 0 视为服务端未提供，
+     * 该项隐藏，三项都缺整行隐藏。
      */
     private fun paintHeat() {
         val series = state.current
-        val followers = series?.followers ?: 0L
-        val plays = series?.plays ?: 0L
+        val extra = series?.let { detailStats[it.id] }
+        val followers = maxOf(series?.followers ?: 0L, extra?.followers ?: 0L)
+        val plays = maxOf(series?.plays ?: 0L, extra?.plays ?: 0L)
+        val hotScore = maxOf(series?.hotScore ?: 0L, extra?.hotScore ?: 0L)
         val parts = mutableListOf<String>()
         favoriteTotalView.text = if (followers > 0) "❤ ${heatText(followers)}" else ""
         playTotalView.text = if (plays > 0) "★ ${heatText(plays)}" else ""
+        hotTotalView.text = if (hotScore > 0) "🔥 ${heatText(hotScore)}" else ""
         if (followers > 0) parts += favoriteTotalView.text.toString()
         if (plays > 0) parts += playTotalView.text.toString()
+        if (hotScore > 0) parts += hotTotalView.text.toString()
         favoriteTotalView.visibility = if (followers > 0) View.VISIBLE else View.GONE
         playTotalView.visibility = if (plays > 0) View.VISIBLE else View.GONE
+        hotTotalView.visibility = if (hotScore > 0) View.VISIBLE else View.GONE
         heatRow.visibility = if (parts.isEmpty()) View.GONE else View.VISIBLE
     }
+
+    /** 首页元信息行只放前 2 个题材标签；完整标签仍在剧情简介与详情页展示。 */
+    private fun shortTags(series: Series): String =
+        series.tags
+            .split(" · ")
+            .map(String::trim)
+            .filter(String::isNotEmpty)
+            .distinct()
+            .take(2)
+            .joinToString(" · ")
 
     /** 桌面版推荐页顶部分类栏：覆盖在画面上的胶囊标签，而非独立占一行的按钮。 */
     private fun tabButton(value: String, action: () -> Unit) =
@@ -479,7 +534,6 @@ internal class HomeFeedScreen(
         // 作品信息覆盖在画面左下，取代原来的右侧独立信息栏。
         tag.setTextColor(TvVisual.accent)
         tag.textSize = 12f
-        info.addView(tag)
         title.typeface = Typeface.DEFAULT_BOLD
         title.textSize = 21f
         title.maxLines = 1
@@ -488,27 +542,34 @@ internal class HomeFeedScreen(
         meta.maxLines = 1
         meta.ellipsize = TextUtils.TruncateAt.END
         meta.setTextColor(TvVisual.accent)
-        // 集数信息与热度同排：左「第 X 集 · 共 N 集」，右「❤ 收藏 ★ 播放」，
-        // 不额外占高度，保证简介仍有完整两行。
-        val metaRow =
+        // 热度行与左上「推荐 · 随心看」同行右对齐：独立占位，不再和集数/标签抢宽度。
+        heatRow.addView(
+            favoriteTotalView,
+            LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(10) },
+        )
+        heatRow.addView(
+            playTotalView,
+            LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(10) },
+        )
+        heatRow.addView(hotTotalView, LinearLayout.LayoutParams(-2, -2))
+        favoriteTotalView.tag = "heat:favorite"
+        playTotalView.tag = "heat:play"
+        hotTotalView.tag = "heat:hot"
+        favoriteTotalView.isFocusable = false
+        playTotalView.isFocusable = false
+        hotTotalView.isFocusable = false
+        val headRow =
             LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 isFocusable = false
-                addView(meta, LinearLayout.LayoutParams(0, -2).apply { weight = 1f })
-                heatRow.addView(
-                    favoriteTotalView,
-                    LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(10) },
-                )
-                heatRow.addView(playTotalView, LinearLayout.LayoutParams(-2, -2))
-                favoriteTotalView.tag = "heat:favorite"
-                playTotalView.tag = "heat:play"
-                favoriteTotalView.isFocusable = false
-                playTotalView.isFocusable = false
-                addView(heatRow, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(8) })
+                addView(this@HomeFeedScreen.tag, lp(0, -2).apply { weight = 1f })
+                addView(heatRow, lp(-2, -2).apply { leftMargin = dp(8) })
             }
+        info.addView(headRow)
+        // 集数信息与短标签单独一行；完整标签走剧情简介与详情页。
         meta.setPadding(0, dp(3), 0, dp(3))
-        info.addView(metaRow)
+        info.addView(meta, lp(-1, -2))
         intro.maxLines = 2
         intro.textSize = 13f
         intro.ellipsize = TextUtils.TruncateAt.END
@@ -877,7 +938,7 @@ internal class HomeFeedScreen(
         meta.text =
             if (series == null) "随心看"
             else
-                listOf("第 ${state.episodeIndex + 1} 集", series.badge, series.tags)
+                listOf("第 ${state.episodeIndex + 1} 集", series.badge, shortTags(series))
                     .filter(String::isNotBlank)
                     .joinToString(" · ")
         intro.text =
@@ -905,22 +966,33 @@ internal class HomeFeedScreen(
         playback.pause()
         remember(force = true)
         paintActions()
+        synopsisFor = series.id
+        if (!detailStats.containsKey(series.id)) fillDetailStats(series)
+        tools.info("剧情简介", synopsisBody(series), info)
+    }
+
+    /** 剧情简介弹窗正文：集数/完整标签/热度（收藏、播放、热度分，缺失项隐藏）+ 完整简介。 */
+    private fun synopsisBody(series: Series): String {
         val facts = listOf(series.badge, series.tags).filter(String::isNotBlank).joinToString(" · ")
+        // 与顶部热度行同源：详情回填后的收藏/播放/热度分优先，缺失项隐藏。
+        val extra = detailStats[series.id]
+        val followers = maxOf(series.followers, extra?.followers ?: 0L)
+        val plays = maxOf(series.plays, extra?.plays ?: 0L)
+        val hotScore = maxOf(series.hotScore, extra?.hotScore ?: 0L)
         val heat =
             listOfNotNull(
-                    if (series.followers > 0) "❤ 追剧 ${heatText(series.followers)}" else null,
-                    if (series.plays > 0) "★ 播放 ${heatText(series.plays)}" else null,
+                    if (followers > 0) "❤ 追剧 ${heatText(followers)}" else null,
+                    if (plays > 0) "★ 播放 ${heatText(plays)}" else null,
+                    if (hotScore > 0) "🔥 热度 ${heatText(hotScore)}" else null,
                 )
                 .joinToString("    ")
-        val body =
-            buildString {
-                append(series.title)
-                if (facts.isNotBlank()) append("\n").append(facts)
-                if (heat.isNotBlank()) append("\n").append(heat)
-                append("\n\n")
-                append(series.description.ifBlank { "暂无简介。" })
-            }
-        tools.info("剧情简介", body, info)
+        return buildString {
+            append(series.title)
+            if (facts.isNotBlank()) append("\n").append(facts)
+            if (heat.isNotBlank()) append("\n").append(heat)
+            append("\n\n")
+            append(series.description.ifBlank { "暂无简介。" })
+        }
     }
 
     private fun remember(completed: Boolean = false, force: Boolean = false) {
@@ -1214,10 +1286,18 @@ internal class HomeFeedScreen(
         playbackReady = false
         clip = next
         state.episodeIndex = next.trialEpisodeIndex - 1
-        // 热度取推荐流下发的 Series 字段，这里只需按当前集刷新一次（详情响应不带统计）。
-        paintHeat()
         val series = next.detail.series
-        val tags = series.tags.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
+        // 推荐流只有播放量，详情返回的收藏/热度在这里补进当前卡片并刷新热度行。
+        if (series.followers > 0 || series.plays > 0 || series.hotScore > 0) {
+            detailStats[series.id] = HeatStats(series.followers, series.plays, series.hotScore)
+            while (detailStats.size > 12) detailStats.remove(detailStats.keys.first())
+        }
+        paintHeat()
+        // 找剧池首帧只带播放量：异步拉一次详情，把收藏（追剧人数）与热度分补到当前卡片。
+        if ((series.followers <= 0 || series.hotScore <= 0) && !detailStats.containsKey(series.id)) {
+            fillDetailStats(series)
+        }
+        val tags = shortTags(series).takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
         meta.text = "第 ${next.trialEpisodeIndex} 集 · 共 ${next.episodeCount} 集$tags"
         episodeBadge.text = "${next.trialEpisodeIndex}/${next.episodeCount} 集"
         if (series.description.isNotBlank()) intro.text = series.description
@@ -1579,5 +1659,7 @@ internal class HomeFeedScreen(
         val HEAT_FAVORITE = 0xFFFF4D6D.toInt()
         /** 播放量标记色：金色五角星，与红心区分开。 */
         val HEAT_PLAY = 0xFFFFC53D.toInt()
+        /** 热度分标记色：橙色火焰，和收藏/播放区分开。 */
+        val HEAT_HOT = 0xFFFF8A3D.toInt()
     }
 }

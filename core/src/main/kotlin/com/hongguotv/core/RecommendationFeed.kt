@@ -108,6 +108,9 @@ internal constructor(
         remember(listOf(id))
     }
 
+    /** 最近已展示的作品 ID（供找剧池按最近已展示滑窗去重）。 */
+    fun seenSnapshot(): Set<String> = seenIds()
+
     /** 是否已经刷出进度（有服务端会话或非零 offset）；用于判断要不要接着上次继续。 */
     val hasProgress: Boolean
         get() = session.isNotEmpty() || offset > 0

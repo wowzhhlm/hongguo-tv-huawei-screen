@@ -40,8 +40,8 @@ class ThemePreferenceTest {
         val ordered = ThemePreference.arrange(
             listOf(urban, fantasy, xuanhuan1, family, xianxia, other, urban2)
         )
-        // 玄幻/仙侠在前（保持原相对顺序），其他非抑制题材居中，抑制题材最多 1 条垫底。
-        assertEquals(listOf("x1", "x2", "f1", "o1", "u1"), ordered.map { it.id })
+        // 玄幻/仙侠在前，古装史诗、爽文设定与其他依次在后，抑制题材最多 1 条垫底。
+        assertEquals(listOf("x1", "x2", "o1", "f1", "u1"), ordered.map { it.id })
     }
 
     @Test
@@ -64,14 +64,30 @@ class ThemePreferenceTest {
         )
         assertTrue(ThemePreference.isPreferredStarter(good))
         val bad = listOf(
-            series("1", "奇幻 · 奇幻脑洞"),
+            series("1", "成长 · 女性成长"),
             series("2", "都市 · 都市爱情"),
             series("3", "玄幻 · 玄幻仙侠"),
-            series("4", "古装"),
-            series("5", "古装"),
-            series("6", "古装"),
+            series("4", "剧情 · 情感流"),
+            series("5", "战争 · 家国正义"),
+            series("6", "悬疑 · 揭露阴谋"),
         )
         assertFalse(ThemePreference.isPreferredStarter(bad))
+    }
+
+    @Test
+    fun mobileStereotypeThemesJoinXuanhuanTiers() {
+        // 手机端抓包口径：古装史诗、系统/升级流、穿书等爽文设定归入玄幻优先层。
+        assertEquals(0, ThemePreference.tier(series("a", "玄幻 · 玄幻仙侠 · 系统")))
+        assertEquals(0, ThemePreference.tier(series("b", "仙侠 · 修仙问道")))
+        assertEquals(1, ThemePreference.tier(series("c", "古装 · 朝堂谋略 · 大男主 · 古代")))
+        assertEquals(2, ThemePreference.tier(series("d", "奇幻 · 奇幻脑洞 · 系统 · 升级流")))
+        assertEquals(2, ThemePreference.tier(series("e", "奇幻 · 穿书 · 隐藏实力")))
+        assertEquals(3, ThemePreference.tier(series("f", "成长 · 女性成长")))
+        // 古风爱情不升级为古装史诗；都市/家庭等抑制题材仍然最高优先级压制。
+        assertEquals(3, ThemePreference.tier(series("g", "爱情 · 古风爱情 · 古代")))
+        assertEquals(4, ThemePreference.tier(series("h", "都市 · 人生转折 · 系统")))
+        assertTrue(ThemePreference.isXuanhuan(series("d", "奇幻 · 奇幻脑洞 · 系统")))
+        assertFalse(ThemePreference.isXuanhuan(series("g", "爱情 · 古风爱情 · 古代")))
     }
 
     @Test

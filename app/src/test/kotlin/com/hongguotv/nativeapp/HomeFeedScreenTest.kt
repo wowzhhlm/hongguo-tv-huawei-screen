@@ -440,6 +440,65 @@ class HomeFeedScreenTest {
         } finally { screen.close(); controller.pause().stop().destroy() }
     }
 
+    @Test fun cardShowsShortTagsAndAllHeatStatsFromDetail() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val state = DramaFeedState()
+        val series =
+            Series(
+                "1",
+                "作品1",
+                tags = "玄幻 · 玄幻仙侠 · 隐藏实力 · 命运翻盘 · 群像",
+                plays = 12000,
+            )
+        val detailSeries =
+            series.copy(
+                followers = 658377,
+                plays = 3276364,
+                hotScore = 84815226,
+                tags = "玄幻 · 玄幻仙侠 · 隐藏实力 · 命运翻盘 · 群像",
+            )
+        val backend =
+            object : FeedBackend {
+                override fun catalog(category: DramaCategory, page: Int) = CatalogPage(listOf(series), false)
+                override fun detail(series: Series) = Detail(detailSeries, listOf("101", "102"))
+                override fun prepare(detail: Detail) =
+                    TrialClip(
+                        detail,
+                        RemoteVideo(OkHttpClient(), StreamInfo("https://example.com/video", null, "test")),
+                    )
+                override fun close() = Unit
+            }
+        val screen =
+            HomeFeedScreen(
+                activity,
+                state,
+                listOf(TextView(activity)),
+                {},
+                { _, _ -> },
+                { "收藏" },
+                backend,
+                Playback(activity, prefetchEnabled = false),
+            )
+        try {
+            activity.setContentView(screen)
+            screen.start(true, false)
+            pump(screen)
+            val texts = texts(screen).map { it.text.toString() }
+            // 元信息行只保留前 2 个题材标签，第 3 个及以后不进首页这一行。
+            val meta = texts.first { it.contains("第 1 集") }
+            assertTrue(meta, meta.contains("玄幻 · 玄幻仙侠"))
+            assertFalse(meta, meta.contains("隐藏实力"))
+            // 收藏 / 播放 / 热度来自详情，三个值都在顶部热度行显示。
+            assertTrue(texts.contains("❤ 65.8万"))
+            assertTrue(texts.contains("★ 327.6万"))
+            assertTrue(texts.contains("🔥 8481万"))
+        } finally {
+            screen.close()
+            controller.pause().stop().destroy()
+        }
+    }
+
     private open class Backend(private val count: Int = 2) : FeedBackend {
         private val prepareCount = java.util.concurrent.atomic.AtomicInteger()
         val prepares

@@ -130,6 +130,8 @@ internal class PublicFeedBackend(
         } ?: "guest"
     private data class CachedTrialHint(val hint: TrialHint, val verifiedAt: Long? = null)
     private val trialHints = linkedMapOf<String, CachedTrialHint>()
+    /** 试看校验时拿到的完整详情 Series（带收藏/播放/热度），首页卡片据此补齐热度行。 */
+    private val detailSeries = linkedMapOf<String, Series>()
     private val startupPages = mutableMapOf<String, CatalogPage>()
     private val discoveryCursors = mutableMapOf<String, DiscoveryCursor>()
 
@@ -237,21 +239,27 @@ internal class PublicFeedBackend(
         }
         val selection = DiscoverySelection(mapOf("genre" to "comic_series"))
         var discoveryCursor = cursor.discovery
+        val seen = cursor.seenSnapshot()
         val candidates = mutableListOf<Series>()
         var next: DiscoveryCursor? = null
         var pulls = 0
-        while (pulls < 2) {
+        while (pulls < 3) {
             val found = repository.filteredDiscovery(selection, discoveryCursor)
-            candidates += found.items.filter(horizontalOnly(null))
+            // 对齐手机端「最近已展示滑窗」：已展示过的作品本批不再重复出现。
+            candidates += found.items.filter(horizontalOnly(null)).filter { it.id !in seen }
             next = found.next
             discoveryCursor = next
             pulls++
-            if (ThemePreference.arrange(candidates).count(ThemePreference::isXuanhuan) >= 4 || next == null)
+            // 核心玄幻/仙侠够 3 条即可出批；不足时续读下一页补足。
+            if (ThemePreference.arrange(candidates).count { ThemePreference.tier(it) == 0 } >= 3 ||
+                next == null
+            )
                 break
         }
         cursor.discovery = next
         cursor.policy = ThemePreference.POLICY
         val ordered = ThemePreference.arrange(candidates).take(6)
+        ordered.forEach { cursor.markSeen(it.id) }
         val result = rememberHints(CatalogPage(ordered, next != null))
         if (page == 1) {
             synchronized(trialHints) { startupPages["recommend"] = result }
@@ -262,6 +270,7 @@ internal class PublicFeedBackend(
             "HongguoTV",
             "HGFEED theme=suppressEverydayThemes=true source=discovery-comic pulls=$pulls " +
                 "candidates=${candidates.size} in=${ordered.size} " +
+                "core=${ordered.count { ThemePreference.tier(it) == 0 }} " +
                 "xuanhuan=${ordered.count(ThemePreference::isXuanhuan)} " +
                 "suppressed=${ordered.count(ThemePreference::isSuppressed)}",
         )
@@ -446,6 +455,11 @@ internal class PublicFeedBackend(
         val updates = synchronized(trialHints) {
             trialHints[series.id] = verified
             while (trialHints.size > 72) trialHints.remove(trialHints.keys.first())
+            // 顺带留下完整详情的 Series，试看返回的 TrialClip 用它带上收藏/热度，首页卡片可回填。
+            if (full.series.followers > 0 || full.series.plays > 0 || full.series.hotScore > 0) {
+                detailSeries[series.id] = full.series
+                while (detailSeries.size > 24) detailSeries.remove(detailSeries.keys.first())
+            }
             startupPages.filterValues { page -> page.items.any { it.id == series.id } }
                 .map { (key, page) ->
                     val updated = page.copy(trialHints = page.trialHints + (series.id to hint))
@@ -473,8 +487,9 @@ internal class PublicFeedBackend(
             if (verified.episodeId == hint.episodeId) throw problem
             openTrialEpisode(series, verified, false)
         }
+        val shown = synchronized(trialHints) { detailSeries[series.id] } ?: series
         return openedTrial.opened.toTrialClip(
-            Detail(series, listOf(openedTrial.episodeId)),
+            Detail(shown, listOf(openedTrial.episodeId)),
             synchronized(trialHints) { trialHints[series.id] }?.hint?.episodeCount ?: hint.episodeCount,
             openedTrial.displayIndex,
         )
