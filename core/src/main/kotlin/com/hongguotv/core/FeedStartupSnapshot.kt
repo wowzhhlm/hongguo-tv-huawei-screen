@@ -10,6 +10,9 @@ import org.json.JSONObject
 object FeedStartupSnapshot {
     private const val MAX_AGE = 10 * 60 * 1000L
 
+    /** 推荐数据源/排序策略标识；策略变化后旧首屏缓存自动失效（避免继续展示旧题材批次）。 */
+    const val POLICY = "official-feed-v6-mobile"
+
     fun encode(page: CatalogPage, now: Long): String {
         val root = JSONObject(CatalogSnapshot.encode(page.items, page.hasMore, now))
         val hints = JSONObject()
@@ -23,7 +26,7 @@ object FeedStartupSnapshot {
                 )
             }
         }
-        return root.put("trialHints", hints).toString()
+        return root.put("policy", POLICY).put("trialHints", hints).toString()
     }
 
     fun decode(value: String, now: Long): CatalogPage? =
@@ -31,6 +34,7 @@ object FeedStartupSnapshot {
                 require(value.length <= 200_000)
                 val root = JSONObject(value)
                 require(now - root.getLong("savedAt") in 0..MAX_AGE)
+                require(root.optString("policy") == POLICY)
                 val page = CatalogSnapshot.decode(value, now) ?: return null
                 val hints = mutableMapOf<String, TrialHint>()
                 val rows = root.optJSONObject("trialHints")

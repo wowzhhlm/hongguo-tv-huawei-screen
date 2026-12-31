@@ -105,8 +105,6 @@ internal class PublicFeedBackend(
     private val hideVerticalFeed: () -> Boolean = { false },
     /** 首页推荐模式：default / hot（热度）/ new（上新）。 */
     private val homeMode: () -> String = { "default" },
-    /** 首页推荐少推家庭/家族/都市/青春/综艺；关闭后回到服务端原始热度顺序。 */
-    private val suppressEverydayThemes: () -> Boolean = { true },
 ) : FeedBackend {
     companion object {
         // Reuse idle public TLS connections across homepage visits. Dispatchers remain per backend,
@@ -165,26 +163,34 @@ internal class PublicFeedBackend(
         cursor: RecommendationCursor,
         fetch: () -> CatalogPage,
     ): CatalogPage {
+        var legacyXuanhuan = false
+        // 旧版玄幻优先策略留下的找剧游标/策略标记已不再适用，丢弃后从官方推荐首页重来。
+        // 同时覆盖调用方手里已恢复的游标与启动缓存里读出的游标两条路径。
+        fun dropLegacyPolicy(): Boolean {
+            if (source != "recommend") return false
+            if (cursor.discovery == null &&
+                (cursor.policy.isEmpty() || cursor.policy == FeedStartupSnapshot.POLICY)) return false
+            cursor.restartForPolicy(FeedStartupSnapshot.POLICY)
+            android.util.Log.i("HongguoTV", "Home cursor-policy-reset policy=${FeedStartupSnapshot.POLICY}")
+            return true
+        }
         if (page == 1) {
+            if (dropLegacyPolicy()) legacyXuanhuan = true
             // 冷启动先接上次的分页游标：服务端在没有 session_id 时永远返回同一批冷启动内容，
             // 只有把会话和 offset 带过去才能「下次进来接着刷」。
             if (!cursor.hasProgress) {
                 startupCache?.loadCursor(cacheIdentity, source)?.let { saved ->
                     val ok = cursor.restore(saved)
+                    if (ok && dropLegacyPolicy()) legacyXuanhuan = true
                     android.util.Log.i("HongguoTV", "Home cursor-restore ok=$ok snapshotChars=${saved.length}")
                 }
             }
             val resumed = cursor.hasProgress
             android.util.Log.i("HongguoTV", "Home cursor resumed=$resumed")
-            if (!resumed)
+            if (!resumed && !legacyXuanhuan)
                 startupCache?.load(cacheIdentity, source)?.let { cached ->
-                    // 旧版本/旧偏好写入的首屏缓存可能含多条家庭/家族/都市/青春/综艺；
-                    // 少推开关开启时跳过，避免升级后冷启动第一屏仍是旧题材分布。
-                    val themeMatches =
-                        !suppressEverydayThemes() ||
-                            source != "recommend" ||
-                            cached.items.count(ThemePreference::isSuppressed) <= 1
-                    if (themeMatches && cursor.restoreStarter(cached)) {
+                    if (cursor.restoreStarter(cached)) {
+                        cursor.policy = FeedStartupSnapshot.POLICY
                         synchronized(trialHints) { startupPages[source] = cached }
                         android.util.Log.i("HongguoTV", "Home starter-cache hit")
                         return rememberHints(cached)
@@ -192,88 +198,13 @@ internal class PublicFeedBackend(
                 }
         }
         val result = rememberHints(fetch())
+        cursor.policy = FeedStartupSnapshot.POLICY
         if (page == 1) {
             synchronized(trialHints) { startupPages[source] = result }
             startupCache?.save(cacheIdentity, source, result)
         }
         startupCache?.saveCursor(cacheIdentity, source, cursor.snapshot())
         android.util.Log.i("HongguoTV", "Home cursor-save bytes=${cursor.snapshot().length}")
-        return result
-    }
-
-    /** 默认推荐的新题材策略是否生效（游客 + 玄幻优先开关开启）。 */
-    private fun xuanhuanDiscoveryActive(): Boolean =
-        suppressEverydayThemes() && recommendationAccount == null && feedSession != null
-
-    /**
-     * 默认推荐：官方找剧筛选 `genre=comic_series`（漫剧池，每页 24 条）。
-     * 实测 72 条中玄幻 30 条、竖屏仅 2 条、家庭/家族/都市/青春/综艺仅 2 条，分页不重复；
-     * 每页做稳定分档：玄幻/仙侠置顶（同档保持服务端顺序），五类题材每批最多补 1 条垫底，
-     * 每批输出 6 条（一页候选玄幻通常 8 条以上，首屏 6 条基本全为玄幻）。
-     *
-     * 游标挂在 [RecommendationCursor.discovery] 上：翻页/「换一批」/冷启动续刷沿用同一
-     * 找剧游标前进；策略升级（[ThemePreference.POLICY] 不匹配）时清空游标从第一页重来。
-     */
-    private fun xuanhuanRecommendations(page: Int, cursor: RecommendationCursor): CatalogPage {
-        if (page == 1 && !cursor.hasProgress && cursor.discovery == null) {
-            // 冷启动恢复上次的找剧游标，接着上次的批次继续刷。
-            startupCache?.loadCursor(cacheIdentity, "recommend")?.let { saved ->
-                val ok = cursor.restore(saved)
-                if (ok && cursor.policy != ThemePreference.POLICY) {
-                    cursor.restartForPolicy(ThemePreference.POLICY)
-                    android.util.Log.i("HongguoTV", "Home cursor-policy-reset policy=${ThemePreference.POLICY}")
-                }
-                android.util.Log.i("HongguoTV", "Home cursor-restore ok=$ok snapshotChars=${saved.length}")
-            }
-            // 恢复后仍无找剧游标时，只有前 6 条至少 4 条玄幻/仙侠且抑制题材不超过 1 条才复用首屏缓存。
-            startupCache?.load(cacheIdentity, "recommend")?.let { cached ->
-                if (cursor.discovery == null &&
-                    ThemePreference.isPreferredStarter(cached.items) &&
-                    cursor.restoreStarter(cached)
-                ) {
-                    synchronized(trialHints) { startupPages["recommend"] = cached }
-                    android.util.Log.i("HongguoTV", "Home starter-cache hit")
-                    return rememberHints(cached)
-                }
-            }
-        }
-        val selection = DiscoverySelection(mapOf("genre" to "comic_series"))
-        var discoveryCursor = cursor.discovery
-        val seen = cursor.seenSnapshot()
-        val candidates = mutableListOf<Series>()
-        var next: DiscoveryCursor? = null
-        var pulls = 0
-        while (pulls < 3) {
-            val found = repository.filteredDiscovery(selection, discoveryCursor)
-            // 对齐手机端「最近已展示滑窗」：已展示过的作品本批不再重复出现。
-            candidates += found.items.filter(horizontalOnly(null)).filter { it.id !in seen }
-            next = found.next
-            discoveryCursor = next
-            pulls++
-            // 核心玄幻/仙侠够 3 条即可出批；不足时续读下一页补足。
-            if (ThemePreference.arrange(candidates).count { ThemePreference.tier(it) == 0 } >= 3 ||
-                next == null
-            )
-                break
-        }
-        cursor.discovery = next
-        cursor.policy = ThemePreference.POLICY
-        val ordered = ThemePreference.arrange(candidates).take(6)
-        ordered.forEach { cursor.markSeen(it.id) }
-        val result = rememberHints(CatalogPage(ordered, next != null))
-        if (page == 1) {
-            synchronized(trialHints) { startupPages["recommend"] = result }
-            startupCache?.save(cacheIdentity, "recommend", result)
-        }
-        startupCache?.saveCursor(cacheIdentity, "recommend", cursor.snapshot())
-        android.util.Log.i(
-            "HongguoTV",
-            "HGFEED theme=suppressEverydayThemes=true source=discovery-comic pulls=$pulls " +
-                "candidates=${candidates.size} in=${ordered.size} " +
-                "core=${ordered.count { ThemePreference.tier(it) == 0 }} " +
-                "xuanhuan=${ordered.count(ThemePreference::isXuanhuan)} " +
-                "suppressed=${ordered.count(ThemePreference::isSuppressed)}",
-        )
         return result
     }
 
@@ -321,30 +252,23 @@ internal class PublicFeedBackend(
                     CatalogPage(found.items.filter(horizontalOnly(null)), found.next != null)
                 )
             }
-            if (xuanhuanDiscoveryActive()) return@timed xuanhuanRecommendations(page, cursor)
             val result =
                 page("recommend", page, cursor) {
-                    // 实测（2026-12-18）：未登录游客的 tab_type=16 匿名推荐首屏 3 条里 2 条竖屏；
-                    // 同一注册画像（xiaomi14-73932）下 tab_type=36 的横屏漫剧流匿名 14 条全横屏。
-                    // 有登录 Cookie 时仍走桌面版同款 tab_type=16（实测全横屏）。
-                    val tabType =
-                        if (recommendationAccount == null && feedSession != null) "36" else "16"
-                    val horizontal = horizontalOnly(null)
-                    val themeAccept =
-                        if (suppressEverydayThemes()) ThemePreference.suppressEverydayAccept()
-                        else { _: Series -> true }
+                    // 与手机端未登录首页同一入口：签名推荐 tab_type=16（推荐）+ 服务端下发的
+                    // 推荐单元 cell/change 续刷（会话、offset、最近已展示滑窗均由服务端算法排序）。
+                    // 客户端只做竖屏剔除，不按题材重排、不强行玄幻置顶，保留官方热度/互动权重。
                     RecommendationFeed(
                         http, recommendationAccount, cursor,
                         playbackSession = feedSession ?: playbackSession,
-                        tabType = tabType,
-                        accept = { series -> horizontal(series) && themeAccept(series) },
+                        tabType = "16",
+                        accept = horizontalOnly(null),
                     ).page(page)
                 }
             android.util.Log.i(
                 "HongguoTV",
-                "HGFEED theme=suppressEverydayThemes=${suppressEverydayThemes()} " +
-                    "in=${result.items.size} xuanhuan=${result.items.count(ThemePreference::isXuanhuan)} " +
-                    "suppressed=${result.items.count(ThemePreference::isSuppressed)}",
+                "HGFEED source=official-tab16 in=${result.items.size} " +
+                    "vertical=${result.items.count(Series::vertical)} " +
+                    "withHeat=${result.items.count { it.plays > 0 || it.followers > 0 }}",
             )
             result
         }

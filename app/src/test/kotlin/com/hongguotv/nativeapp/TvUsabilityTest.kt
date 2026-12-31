@@ -299,10 +299,10 @@ class TvUsabilityTest {
                 if (view is ViewGroup) for (i in 0 until view.childCount) findSwitches(view.getChildAt(i))
             }
             findSwitches(root)
-            // v0.24.31 起设置里有三个开关：随心看自动播放 + 屏蔽竖屏 + 首页推荐玄幻优先。
-            assertEquals(3, switches.size)
+            // v0.24.34 起推荐回归官方算法流，设置只保留两个开关：随心看自动播放 + 屏蔽竖屏。
+            assertEquals(2, switches.size)
             assertTrue(texts(root).any { it.text.toString().startsWith("推荐/漫剧屏蔽竖屏短剧") })
-            assertTrue(texts(root).any { it.text.toString().startsWith("首页推荐玄幻优先") })
+            assertFalse(texts(root).any { it.text.toString().startsWith("首页推荐玄幻优先") })
             val preview = switches.first { (it.parent as View === null) ||
                 (it.parent as? android.view.ViewGroup)?.let { p2 ->
                     (0 until p2.childCount).any { c -> (p2.getChildAt(c) as? android.widget.TextView)?.text?.startsWith("随心看自动播放") == true }

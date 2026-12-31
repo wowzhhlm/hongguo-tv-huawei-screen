@@ -12,8 +12,6 @@ internal data class ViewingPreferences(
     val hideVerticalFeed: Boolean = true,
     /** 首页推荐模式：default（官方推荐）/ hot（按热度）/ new（按最新上架）。 */
     val homeFeedMode: String = "default",
-    /** 首页推荐玄幻优先，少推家庭/家族/都市/青春/综艺（无其他内容时补充）；默认开启。 */
-    val suppressEverydayThemes: Boolean = true,
 ) {
     fun initialTab(): Int = startupPage
     companion object {
@@ -27,7 +25,6 @@ internal data class ViewingPreferences(
                 values["hideVerticalFeed"] as? Boolean ?: true,
                 (values["homeFeedMode"] as? String)?.takeIf { it in setOf("default", "hot", "new") }
                     ?: "default",
-                values["suppressEverydayThemes"] as? Boolean ?: true,
             )
         }
     }
