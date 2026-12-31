@@ -75,6 +75,14 @@ class Library(context: Context) {
             put("homeFeedMode", value)
         }
 
+    /** 首页推荐是否少推家庭/家族/都市/青春/综艺（无其他内容时补充）。 */
+    var suppressEverydayThemes: Boolean
+        get() = viewing.suppressEverydayThemes
+        set(value) {
+            viewing = viewing.copy(suppressEverydayThemes = value)
+            put("suppressEverydayThemes", value)
+        }
+
     var seasonAutoplay: Boolean
         get() = viewing.seasonAutoplay
         set(value) {

@@ -105,6 +105,8 @@ internal class PublicFeedBackend(
     private val hideVerticalFeed: () -> Boolean = { false },
     /** 首页推荐模式：default / hot（热度）/ new（上新）。 */
     private val homeMode: () -> String = { "default" },
+    /** 首页推荐少推家庭/家族/都市/青春/综艺；关闭后回到服务端原始热度顺序。 */
+    private val suppressEverydayThemes: () -> Boolean = { true },
 ) : FeedBackend {
     companion object {
         // Reuse idle public TLS connections across homepage visits. Dispatchers remain per backend,
@@ -174,7 +176,13 @@ internal class PublicFeedBackend(
             android.util.Log.i("HongguoTV", "Home cursor resumed=$resumed")
             if (!resumed)
                 startupCache?.load(cacheIdentity, source)?.let { cached ->
-                    if (cursor.restoreStarter(cached)) {
+                    // 旧版本/旧偏好写入的首屏缓存可能含多条家庭/家族/都市/青春/综艺；
+                    // 少推开关开启时跳过，避免升级后冷启动第一屏仍是旧题材分布。
+                    val themeMatches =
+                        !suppressEverydayThemes() ||
+                            source != "recommend" ||
+                            cached.items.count(ThemePreference::isSuppressed) <= 1
+                    if (themeMatches && cursor.restoreStarter(cached)) {
                         synchronized(trialHints) { startupPages[source] = cached }
                         android.util.Log.i("HongguoTV", "Home starter-cache hit")
                         return rememberHints(cached)
@@ -230,23 +238,35 @@ internal class PublicFeedBackend(
                     if (nextCursor != null) discoveryCursors[mode] = nextCursor
                     else discoveryCursors.remove(mode)
                 }
+                // 热度/上新模式维持服务端原热度顺序与内容，不做题材过滤或重排。
                 return@timed rememberHints(
                     CatalogPage(found.items.filter(horizontalOnly(null)), found.next != null)
                 )
             }
-            page("recommend", page, cursor) {
-                // 实测（2026-12-18）：未登录游客的 tab_type=16 匿名推荐首屏 3 条里 2 条竖屏；
-                // 同一注册画像（xiaomi14-73932）下 tab_type=36 的横屏漫剧流匿名 14 条全横屏。
-                // 有登录 Cookie 时仍走桌面版同款 tab_type=16（实测全横屏）。
-                val tabType =
-                    if (recommendationAccount == null && feedSession != null) "36" else "16"
-                RecommendationFeed(
-                    http, recommendationAccount, cursor,
-                    playbackSession = feedSession ?: playbackSession,
-                    tabType = tabType,
-                    accept = horizontalOnly(null),
-                ).page(page)
-            }
+            val result =
+                page("recommend", page, cursor) {
+                    // 实测（2026-12-18）：未登录游客的 tab_type=16 匿名推荐首屏 3 条里 2 条竖屏；
+                    // 同一注册画像（xiaomi14-73932）下 tab_type=36 的横屏漫剧流匿名 14 条全横屏。
+                    // 有登录 Cookie 时仍走桌面版同款 tab_type=16（实测全横屏）。
+                    val tabType =
+                        if (recommendationAccount == null && feedSession != null) "36" else "16"
+                    val horizontal = horizontalOnly(null)
+                    val themeAccept =
+                        if (suppressEverydayThemes()) ThemePreference.suppressEverydayAccept()
+                        else { _: Series -> true }
+                    RecommendationFeed(
+                        http, recommendationAccount, cursor,
+                        playbackSession = feedSession ?: playbackSession,
+                        tabType = tabType,
+                        accept = { series -> horizontal(series) && themeAccept(series) },
+                    ).page(page)
+                }
+            android.util.Log.i(
+                "HongguoTV",
+                "HGFEED theme=suppressEverydayThemes=${suppressEverydayThemes()} " +
+                    "in=${result.items.size} suppressed=${result.items.count(ThemePreference::isSuppressed)}",
+            )
+            result
         }
 
     override fun categoryRecommendations(

@@ -67,6 +67,13 @@ internal class FeedStartupCache(
         }
     }
 
+    /** 推荐偏好变化时失效首屏缓存与续刷游标，避免仍展示旧题材分布；不触碰 owner。 */
+    fun invalidateRecommendations() {
+        synchronized(lock) {
+            prefs.edit().remove("recommend").remove("cursor:recommend").apply()
+        }
+    }
+
     fun save(identity: String, source: String, page: CatalogPage) {
         runCatching {
             val value = FeedStartupSnapshot.encode(page, clock())

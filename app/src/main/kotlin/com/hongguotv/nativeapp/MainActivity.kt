@@ -1199,6 +1199,7 @@ class MainActivity : Activity() {
                         feedSession = feedIdentitySession,
                         hideVerticalFeed = { library.hideVerticalFeed },
                         homeMode = { library.homeFeedMode },
+                        suppressEverydayThemes = { library.suppressEverydayThemes },
                     ),
                     Media3TrialPlayback(this, library.playbackSpeed, library.frameMode),
                     autoPreview = library.homeAutoplay,
@@ -1229,6 +1230,7 @@ class MainActivity : Activity() {
                         android.util.Log.i(
                             "HongguoTV",
                             "HGFEED rank cat=$category hideVerticalFeed=${library.hideVerticalFeed} " +
+                                "suppressEverydayThemes=${library.suppressEverydayThemes} " +
                                 "hide=${pref.hideVertical} in=${items.size} inV=${items.count { it.vertical }} " +
                                 "out=${ranked.size} outV=${ranked.count { it.vertical }}"
                         )
@@ -2529,6 +2531,13 @@ class MainActivity : Activity() {
                     toggle("随心看自动播放", library.homeAutoplay) { library.homeAutoplay = it }
                     toggle("推荐/漫剧屏蔽竖屏短剧（对齐桌面版）", library.hideVerticalFeed) {
                         library.hideVerticalFeed = it
+                        cloudAccount.recommendationStartupCache()?.invalidateRecommendations()
+                        homeFeedState.refresh(resetRecommendations = true)
+                        showCatalog()
+                    }
+                    toggle("首页推荐少推家庭/家族/都市/青春/综艺（无其他内容时补充）", library.suppressEverydayThemes) {
+                        library.suppressEverydayThemes = it
+                        cloudAccount.recommendationStartupCache()?.invalidateRecommendations()
                         homeFeedState.refresh(resetRecommendations = true)
                         showCatalog()
                     }
