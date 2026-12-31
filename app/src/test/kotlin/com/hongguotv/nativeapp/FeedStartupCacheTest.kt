@@ -49,7 +49,7 @@ class FeedStartupCacheTest {
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200)
                 .message("fixture").body(feedResponse(listOf("101")).toResponseBody()).build()
         }.build()
-        val backend = PublicFeedBackend(720, http = http, startupCache = cache, playbackSession = session())
+        val backend = PublicFeedBackend(720, http = http, startupCache = cache, playbackSession = session(), suppressEverydayThemes = { false })
         try {
             assertThrows(NoNewRecommendationsException::class.java) {
                 backend.recommendations(1, DramaFeedState().recommendationCursor)
@@ -80,7 +80,7 @@ class FeedStartupCacheTest {
         try {
             val displayed = mutableListOf<String>()
             repeat(3) {
-                val backend = PublicFeedBackend(720, http = transport(), startupCache = cache, playbackSession = session())
+                val backend = PublicFeedBackend(720, http = transport(), startupCache = cache, playbackSession = session(), suppressEverydayThemes = { false })
                 try {
                     val cursor = DramaFeedState().recommendationCursor
                     val current = backend.recommendations(1, cursor).items.first()
@@ -103,7 +103,7 @@ class FeedStartupCacheTest {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         val cache = FeedStartupCache(controller.get()) { 1000L }
         val http = OkHttpClient.Builder().addInterceptor { error("仅保存本地展示记录") }.build()
-        val backend = PublicFeedBackend(720, http = http, startupCache = cache, playbackSession = session())
+        val backend = PublicFeedBackend(720, http = http, startupCache = cache, playbackSession = session(), suppressEverydayThemes = { false })
         try {
             val state = DramaFeedState()
             val recommend = state.recommendationCursor
@@ -137,7 +137,7 @@ class FeedStartupCacheTest {
         val cache = FeedStartupCache(controller.get()) { 1000L }
         cache.save("guest", "recommend", page)
         val http = OkHttpClient.Builder().addInterceptor { error("缓存命中不应请求网络") }.build()
-        val backend = PublicFeedBackend(720, http = http, startupCache = cache, playbackSession = session())
+        val backend = PublicFeedBackend(720, http = http, startupCache = cache, playbackSession = session(), suppressEverydayThemes = { false })
         try {
             val cursor = DramaFeedState().recommendationCursor
             val result = backend.recommendations(1, cursor)
@@ -251,6 +251,7 @@ class FeedStartupCacheTest {
                         http = transport(),
                         startupCache = cache,
                         playbackSession = testPlaybackDeviceSession(),
+                        suppressEverydayThemes = { false },
                     )
                 try {
                     val result = backend.recommendations(1, DramaFeedState().recommendationCursor)
@@ -341,6 +342,7 @@ class FeedStartupCacheTest {
                         http = transport(),
                         startupCache = cache,
                         playbackSession = testPlaybackDeviceSession(),
+                        suppressEverydayThemes = { false },
                     )
                 try {
                     val result = backend.recommendations(1, DramaFeedState().recommendationCursor)
@@ -379,7 +381,7 @@ class FeedStartupCacheTest {
                 .code(200).message("OK").body(body.toResponseBody()).build()
         }.build()
         try {
-            PublicFeedBackend(720, http = transport, startupCache = cache, playbackSession = testPlaybackDeviceSession()).use { backend ->
+            PublicFeedBackend(720, http = transport, startupCache = cache, playbackSession = testPlaybackDeviceSession(), suppressEverydayThemes = { false }).use { backend ->
                 val series = backend.recommendations(1, DramaFeedState().recommendationCursor).items.single()
                 repeat(3) {
                     assertThrows(EmptyPlaybackResponseException::class.java) { backend.trial(series) }

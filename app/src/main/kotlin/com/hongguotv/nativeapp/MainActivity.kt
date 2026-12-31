@@ -637,6 +637,12 @@ class MainActivity : Activity() {
 
     // 启动入口：创建根容器，初始化账户、更新和媒体控制，再异步读取本机记录。
     override fun onCreate(state: Bundle?) {
+        android.util.Log.i(
+            "HongguoTV",
+            "Main onCreate saved=${state != null} action=${intent?.action} cats=${intent?.categories} " +
+                "flags=0x${Integer.toHexString(intent?.flags ?: 0)} calling=${callingPackage} task=$taskId",
+        )
+        CrashRecorder.install(this)
         super.onCreate(state)
         TvStyle.load(this)
         com.hongguotv.core.FeedTrace.sink = { android.util.Log.i("HongguoTV", it) }
@@ -2535,7 +2541,7 @@ class MainActivity : Activity() {
                         homeFeedState.refresh(resetRecommendations = true)
                         showCatalog()
                     }
-                    toggle("首页推荐少推家庭/家族/都市/青春/综艺（无其他内容时补充）", library.suppressEverydayThemes) {
+                    toggle("首页推荐玄幻优先（少推家庭/家族/都市/青春/综艺）", library.suppressEverydayThemes) {
                         library.suppressEverydayThemes = it
                         cloudAccount.recommendationStartupCache()?.invalidateRecommendations()
                         homeFeedState.refresh(resetRecommendations = true)

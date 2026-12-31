@@ -28,11 +28,26 @@ internal constructor(
     internal var expectedPage = 1
     internal var lastPage = 0
     internal var lastResult: CatalogPage? = null
+    /** 生成快照时的推荐策略标识；策略或数据源变化后旧游标失效。 */
+    @Volatile var policy: String = ""
+    /** 玄幻优先推荐池的找剧筛选游标；null 表示从第一页开始。 */
+    @Volatile var discovery: DiscoveryCursor? = null
     internal data class CellFlow(val cellId: String, val planId: String, val versionTag: String)
     @Volatile internal var cellFlow: CellFlow? = null
     internal var needsBootstrap = false
     @Volatile internal var unsignedFallback = false
     @Volatile internal var signedProfile: PlaybackDeviceSession.Profile? = null
+
+    /** 推荐策略切换：丢弃旧会话、偏移与去重集合，从新策略的冷启动内容重新开始。 */
+    fun restartForPolicy(policy: String) {
+        restartServer()
+        lastPage = 0
+        lastResult = null
+        expectedPage = 1
+        synchronized(seen) { seen.clear() }
+        discovery = null
+        this.policy = policy
+    }
 
     internal fun restartServer() {
         session = ""
@@ -46,6 +61,8 @@ internal constructor(
             .also {
                 it.remember(seenIds())
                 if (!restartSession) {
+                    it.policy = policy
+                    it.discovery = discovery
                     it.cellFlow = cellFlow
                     it.needsBootstrap = needsBootstrap
                     it.unsignedFallback = unsignedFallback
@@ -75,6 +92,10 @@ internal constructor(
             .put("unsignedFallback", unsignedFallback)
             .put("cellFlow", cellFlow?.let {
                 JSONObject().put("cellId", it.cellId).put("planId", it.planId).put("versionTag", it.versionTag)
+            })
+            .put("policy", policy)
+            .put("discovery", discovery?.let {
+                JSONObject().put("offset", it.offset).put("session", it.session).put("page", it.page)
             })
             .put("session", session)
             .put("offset", offset)
@@ -111,6 +132,17 @@ internal constructor(
         session = savedSession
         offset = savedOffset
         cellFlow = flow
+        discovery =
+            saved.optJSONObject("discovery")?.let {
+                runCatching {
+                    DiscoveryCursor(
+                        it.optInt("offset", 0),
+                        it.optString("session"),
+                        it.optInt("page", 0),
+                    )
+                }.getOrNull()
+            }
+        policy = saved.optString("policy")
         signedProfile = null
         unsignedFallback = saved.optBoolean("unsignedFallback", false)
         // 旧快照没有单列续刷信息，重新读取入口元数据但保留去重，不能一直沿用错误分页。
