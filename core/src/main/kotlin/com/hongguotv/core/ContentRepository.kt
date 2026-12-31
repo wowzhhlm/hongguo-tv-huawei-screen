@@ -169,6 +169,8 @@ data class CatalogPage(
     val ranking: ComicRanking? = null,
     val discovery: DiscoveryInfo? = null,
     val trialHints: Map<String, TrialHint> = emptyMap(),
+    /** 精确搜索无命中、由联想候选按相关度补齐的结果（界面需标明"相关推荐"）。 */
+    val related: Boolean = false,
 )
 
 data class StreamInfo(val url: String, val key: ByteArray?, val quality: String, val backupUrl: String? = null)
@@ -903,16 +905,16 @@ constructor(
             val items =
                 if (page == 1 && PinyinInitials.isInitialsQuery(keyword))
                     initialsSearchAugment(keyword, fallback.items) { expanded ->
-                        suggestionCells(expanded).let { cells -> parseCells(cells, type, expanded) }
+                        suggestionCells(expanded)?.let { cells -> parseCells(cells, type, expanded) } ?: emptyList()
                     }
                 else fallback.items
-            return CatalogPage(items, fallback.hasMore)
+            return CatalogPage(items, fallback.hasMore, related = fallback.related)
         }
         // 主接口与原始缩写联想均空时，仍尝试音节扩展联想。
         if (page == 1 && PinyinInitials.isInitialsQuery(keyword)) {
             val expanded =
                 initialsSearchAugment(keyword, emptyList()) { query ->
-                    suggestionCells(query).let { cells -> parseCells(cells, type, query) }
+                    suggestionCells(query)?.let { cells -> parseCells(cells, type, query) } ?: emptyList()
                 }
             if (expanded.isNotEmpty()) return CatalogPage(expanded, false)
         }
@@ -1006,18 +1008,35 @@ constructor(
         val mainTitle = keyword.split(Regex("[:：]"), limit = 2).first().trim()
         val queries = linkedSetOf(keyword).apply { if (mainTitle.length >= 2 && mainTitle != keyword) add(mainTitle) }
         val cells = JSONArray()
+        var reachable = false
         for (query in queries) {
-            for (cell in suggestionCells(query).objects()) cells.put(cell)
+            // 联想接口返回 null 表示网络/接口异常；返回空数组表示接口正常但无视频条目。
+            val got = suggestionCells(query) ?: continue
+            reachable = true
+            for (cell in got.objects()) cells.put(cell)
         }
+        // 联想接口本身不可用（或没有任何带 video_data 的候选）才视为搜索服务不可用。
+        if (!reachable) return null
         // 主标题过滤能同时保留精确命中与其他季；完整剧名只在没有冒号时使用。
         val rankKeyword = if (queries.size > 1) mainTitle else keyword
         val items = parseCells(cells, type, rankKeyword)
-        if (items.isEmpty()) return null
-        return CatalogPage(items, false)
+        if (items.isNotEmpty()) return CatalogPage(items, false)
+        // 联想候选按相似意图给出，标题不一定连续包含完整查询词
+        // （如「诸天葬帝」→「葬帝归来，无敌诸天」「暮年大帝，再战诸天」）。
+        // 精确匹配为空时按相邻二字命中数给相关剧，避免把可用候选误报成搜索失败。
+        val all = parseCells(cells, type, "")
+        val related = SearchPayload.related(all, rankKeyword)
+        if (related.isNotEmpty()) {
+            FeedTrace.log("HGSEARCH related=$keyword count=${related.size}")
+            return CatalogPage(related, false, related = true)
+        }
+        // 联想接口可达但没有相关剧：这是正常的"无结果"，不该让界面报网络故障。
+        return CatalogPage(emptyList(), false)
     }
 
-    /** 官网联想词中含完整 video_data 的条目，组装成 `search/tab` 同形的 data 数组。 */
-    private fun suggestionCells(query: String): JSONArray {
+    /** 官网联想词中含完整 video_data 的条目，组装成 `search/tab` 同形的 data 数组。
+     *  返回 null 表示联想接口请求或响应解析失败（服务不可达）。 */
+    private fun suggestionCells(query: String): JSONArray? {
         val cells = JSONArray()
         val raw =
             runCatching {
@@ -1025,8 +1044,8 @@ constructor(
                     "$site/incent_resource/suggestion?app_id=8662&web_id=$suggestionWebId" +
                         "&query=${Signer.encode(query)}&count=20",
                 )
-            }.getOrNull() ?: return cells
-        val rows = runCatching { JSONObject(raw).optJSONArray("suggest_list") }.getOrNull() ?: return cells
+            }.getOrNull() ?: return null
+        val rows = runCatching { JSONObject(raw).optJSONArray("suggest_list") }.getOrNull() ?: return null
         for (row in rows.objects()) {
             val video = row.optJSONObject("video_data") ?: continue
             val id = video.str("series_id")

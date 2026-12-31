@@ -83,6 +83,25 @@ internal object SearchPayload {
         }
     }
 
+    /**
+     * 无精确标题匹配时的相关结果排序：查询词拆成相邻二字片段（bigram），
+     * 按候选标题命中的片段数降序取回，至少命中一个片段才纳入。
+     * 只用于中文查询；拉丁字母查询由服务端拼音索引处理，不做模糊扩展。
+     * 例如「诸天葬帝」→「葬帝归来，无敌诸天」（命中 葬帝 / 诸天）。
+     */
+    fun related(items: List<Series>, keyword: String): List<Series> {
+        val query = normalized(keyword)
+        if (query.length < 2 || query.any { it in 'a'..'z' } && query.all { it in 'a'..'z' || it.isDigit() }) return emptyList()
+        val grams = query.zipWithNext().map { "${it.first}${it.second}" }.distinct()
+        if (grams.isEmpty()) return emptyList()
+        // 稳定排序：同分保持服务端联想顺序。
+        return items
+            .map { item -> item to grams.count { normalized(item.title).contains(it) } }
+            .filter { it.second > 0 }
+            .sortedByDescending { it.second }
+            .map { it.first }
+    }
+
     private fun cleanTitle(value: String): String = Jsoup.parse(value).text().trim()
     private fun normalized(value: String): String = Normalizer.normalize(value, Normalizer.Form.NFKC)
         .lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }

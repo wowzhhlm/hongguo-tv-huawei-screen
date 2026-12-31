@@ -1332,6 +1332,54 @@ class ContentRepositoryTest {
     }
 
     @Test
+    fun blankSearchWithReachableSuggestionsReturnsRelatedTitlesInsteadOfFailure() {
+        fun row(id: String, title: String) =
+            JSONObject().put("name", title)
+                .put("video_data", JSONObject().put("series_id", id).put("series_title", title))
+        val repo = repository { request ->
+            when (request.url.encodedPath) {
+                "/reading/bookapi/search/tab/v" -> ""
+                "/incent_resource/suggestion" ->
+                    JSONObject().put(
+                        "suggest_list",
+                        JSONArray()
+                            .put(JSONObject().put("name", "诸天葬帝").put("video_data", JSONObject()))
+                            .put(row("1", "暮年大帝，再战诸天"))
+                            .put(row("2", "葬帝归来，无敌诸天"))
+                            .put(row("3", "山海藏墟，无眼窥天")),
+                    ).toString()
+                else -> ""
+            }
+        }
+        val page = repo.search("诸天葬帝")
+        assertTrue(page.related)
+        // 相邻二字命中：葬帝归来（葬帝/诸天）排在暮年大帝（诸天）前，无关剧集被剔除。
+        assertEquals(listOf("2", "1"), page.items.map { it.id })
+        assertFalse(page.hasMore)
+    }
+
+    @Test
+    fun reachableSuggestionsWithoutRelatedTitlesReturnEmptyPageNotError() {
+        val repo = repository { request ->
+            when (request.url.encodedPath) {
+                "/reading/bookapi/search/tab/v" -> ""
+                "/incent_resource/suggestion" ->
+                    JSONObject().put(
+                        "suggest_list",
+                        JSONArray().put(
+                            JSONObject().put("name", "山海藏墟")
+                                .put("video_data", JSONObject().put("series_id", "9").put("series_title", "山海藏墟，无眼窥天")),
+                        ),
+                    ).toString()
+                else -> ""
+            }
+        }
+        val page = repo.search("完全不存在的剧名")
+        assertTrue(page.items.isEmpty())
+        assertFalse(page.related)
+    }
+
+    @Test
     fun websiteFallbackAlsoSearchesMainTitleBeforeColon() {
         val queries = mutableListOf<String>()
         fun suggestionRow(id: String, title: String) =

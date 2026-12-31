@@ -72,6 +72,13 @@ class SearchPayloadTest {
         assertThrows(SearchUnavailableException::class.java) { SearchPayload.parse(response.toString(), ContentType.COMIC, "测试") }
     }
 
+    @Test fun relatedFallbackRanksByAdjacentBigramHits() {
+        val items = listOf(Series("1", "山海藏墟，无眼窥天"), Series("2", "暮年大帝，再战诸天"),
+            Series("3", "葬帝归来，无敌诸天"))
+        assertEquals(listOf("3", "2"), SearchPayload.related(items, "诸天葬帝").map { it.id })
+        assertTrue(SearchPayload.related(items, "abc").isEmpty())
+    }
+
     @Test fun exactTitleWinsAndOtherSeasonsRemainWithoutUnrelatedRecommendations() {
         val items = listOf(Series("1", "其他推荐一"), Series("2", "大佬，你该出手了第四季"),
             Series("3", "大佬,你该出手了第五季"), Series("4", "其他推荐二"))

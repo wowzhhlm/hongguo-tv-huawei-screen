@@ -1472,7 +1472,11 @@ class MainActivity : Activity() {
                     if (requestTab == 7 && collection == null)
                         tvSearchPanel?.resultTitle(
                             requestQuery,
-                            if (result.items.isEmpty()) "未找到相关剧集" else "找到 ${result.items.size} 部",
+                            when {
+                                result.items.isEmpty() -> "未找到相关剧集，请换个剧名试试"
+                                result.related -> "未找到精确匹配，相关推荐 ${result.items.size} 部"
+                                else -> "找到 ${result.items.size} 部"
+                            },
                         )
                     run {
                         catalog = result.items
