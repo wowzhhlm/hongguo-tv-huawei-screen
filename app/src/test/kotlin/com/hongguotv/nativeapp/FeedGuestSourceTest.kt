@@ -40,6 +40,10 @@ class FeedGuestSourceTest {
                     .put("category_schema", schema.toString())
                     .put("followed_cnt", 1000)
                     .put("series_play_cnt", 2000)
+                    .put(
+                        "hot_score_data",
+                        JSONObject().put("score", 55000).put("text", "5.5万"),
+                    )
                     .put("episode_cnt", 10)
             )
         }
@@ -127,14 +131,15 @@ class FeedGuestSourceTest {
                 account = null,
                 playbackSession = session(),
                 feedSession = session(),
-                hideVerticalFeed = { true },
             )
         try {
             val page = backend.recommendations(1, DramaFeedState().recommendationCursor)
             assertTrue(paths.first().contains("/reading/bookapi/bookmall/tab/"))
             assertTrue(queries.first().contains("tab_type=16"))
-            // 服务端顺序原样保留：玄幻 102 不会越过古装 101，竖屏 103 被剔除。
-            assertEquals(listOf("101", "102", "104", "105"), page.items.map { it.id })
+            // v0.24.36 起服务端顺序与内容原样保留：玄幻 102 不会越过古装 101，竖屏 103 不再被剔除。
+            assertEquals(listOf("101", "102", "103", "104", "105"), page.items.map { it.id })
+            // 推荐流热度分：优先 hot_score_data.score（手机端 HotScoreData 契约）。
+            assertEquals(listOf(55000L, 55000L, 55000L, 55000L, 55000L), page.items.map { it.hotScore })
         } finally {
             backend.close()
         }
@@ -187,7 +192,6 @@ class FeedGuestSourceTest {
                 account = null,
                 playbackSession = session(),
                 feedSession = session(),
-                hideVerticalFeed = { true },
             )
         try {
             val state = DramaFeedState()
@@ -241,7 +245,6 @@ class FeedGuestSourceTest {
                 account = null,
                 playbackSession = session(),
                 feedSession = session(),
-                hideVerticalFeed = { true },
             )
         try {
             val state = DramaFeedState()
@@ -290,7 +293,6 @@ class FeedGuestSourceTest {
                 account = null,
                 playbackSession = session(),
                 feedSession = session(),
-                hideVerticalFeed = { true },
             )
         try {
             val page =
@@ -300,7 +302,8 @@ class FeedGuestSourceTest {
                     DramaFeedState().recommendationCursor,
                 )
             assertTrue(paths.first().contains("/bookmall/tab/"))
-            assertEquals(listOf("201"), page.items.map { it.id })
+            // v0.24.36 起漫剧 tab 不再过滤竖屏：服务端两条都保留。
+            assertEquals(listOf("201", "202"), page.items.map { it.id })
         } finally {
             backend.close()
         }

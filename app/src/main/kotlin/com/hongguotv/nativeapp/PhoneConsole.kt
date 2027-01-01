@@ -250,7 +250,7 @@ internal class PhoneConsole(
                     return JSONObject().put("image", "data:image/png;base64," + android.util.Base64.encodeToString(qr.image, android.util.Base64.NO_WRAP))
                         .put("expiresIn", qr.expiresIn).put("appUrl", qr.appUrl)
                 }
-                val mobile = PhoneLogin.parse(body.getString("mobile").also { require(it.length <= 32) })
+                val mobile = PassportLogin.parse(body.getString("mobile").also { require(it.length <= 32) })
                 current.qrExpiresAt = 0
                 current.resendAt = now + 60000
                 val sent = login.send(mobile)
@@ -274,7 +274,7 @@ internal class PhoneConsole(
             onMain(current) { catalog.login(credentials, scope) }
             current.login = null
             return JSONObject().put("submitted", true).put("message", "验证成功，正在同步到电视…")
-        } catch (e: PhoneLogin.Failure) {
+        } catch (e: PassportFailure) {
             return JSONObject().put("error", e.message ?: "红果验证失败")
         } finally { current.authenticating.set(false) }
     }

@@ -101,8 +101,6 @@ internal class PublicFeedBackend(
      * 播放/详情仍走 [playbackSession]（openHarmony 真机画像，video_tab 取址可用）。
      */
     private val feedSession: PlaybackDeviceSession? = null,
-    /** 隐藏竖屏（推荐/漫剧 tab）：请求层直接按 accept 过滤，整页竖屏会自动续读下一页。 */
-    private val hideVerticalFeed: () -> Boolean = { false },
     /** 首页推荐模式：default / hot（热度）/ new（上新）。 */
     private val homeMode: () -> String = { "default" },
 ) : FeedBackend {
@@ -216,52 +214,34 @@ internal class PublicFeedBackend(
         startupCache?.clearSource(cacheIdentity, source)
     }
 
-    /**
-     * 竖屏内容的请求层过滤：推荐/漫剧 tab 且开关开启时剔除 vertical 条目，整页竖屏由
-     * [RecommendationFeed] 的 accept 过滤自动续读下一页；真人剧 tab 例外（本身以竖屏为主）。
-     */
-    private fun horizontalOnly(category: DramaCategory?): (Series) -> Boolean =
-        if (hideVerticalFeed() && TvFeedRanker.appliesHideVertical(category)) { series: Series -> !series.vertical }
-        else { _: Series -> true }
-
     override fun recommendations(page: Int, cursor: RecommendationCursor) =
         timed("recommendations") {
-            // 热度/上新模式走官方找剧筛选通道（sort=hot_score / online_time），
-            // 与默认 tab36 推荐池隔离，能持续引入新剧；沿用同一横屏过滤口径。
+            // 热度/上新模式走官方找剧筛选通道（sort=hot_score / online_time，服务端排序），
+            // 与默认 tab16 推荐池隔离；客户端不再过滤或重排，原样返回服务端顺序（对齐手机端）。
             val mode = homeMode()
             if (mode == "hot" || mode == "new") {
                 val sort = if (mode == "hot") "hot_score" else "online_time"
                 val selection = DiscoverySelection(mapOf("sort" to sort))
-                var discoveryCursor =
+                val discoveryCursor =
                     if (page == 1) null else synchronized(discoveryCursors) { discoveryCursors[mode] }
-                var found = repository.filteredDiscovery(selection, discoveryCursor)
-                // 上新筛选中竖屏占比可能较高；整页被横屏过滤清空时自动续读，避免空页打断连续播放。
-                var extraAttempts = 0
-                while (found.items.filter(horizontalOnly(null)).isEmpty() && found.next != null && extraAttempts < 3) {
-                    discoveryCursor = found.next
-                    found = repository.filteredDiscovery(selection, discoveryCursor)
-                    extraAttempts++
-                }
+                val found = repository.filteredDiscovery(selection, discoveryCursor)
                 val nextCursor = found.next
                 synchronized(discoveryCursors) {
                     if (nextCursor != null) discoveryCursors[mode] = nextCursor
                     else discoveryCursors.remove(mode)
                 }
-                // 热度/上新模式维持服务端原热度顺序与内容，不做题材过滤或重排。
-                return@timed rememberHints(
-                    CatalogPage(found.items.filter(horizontalOnly(null)), found.next != null)
-                )
+                return@timed rememberHints(CatalogPage(found.items, found.next != null))
             }
             val result =
                 page("recommend", page, cursor) {
                     // 与手机端未登录首页同一入口：签名推荐 tab_type=16（推荐）+ 服务端下发的
                     // 推荐单元 cell/change 续刷（会话、offset、最近已展示滑窗均由服务端算法排序）。
-                    // 客户端只做竖屏剔除，不按题材重排、不强行玄幻置顶，保留官方热度/互动权重。
+                    // v0.24.36 起撤掉客户端竖屏剔除与本地重排：服务端返回什么顺序就播什么顺序，
+                    // 与手机端首页推荐一致（竖屏封面由卡片 centerCrop 适配）。
                     RecommendationFeed(
                         http, recommendationAccount, cursor,
                         playbackSession = feedSession ?: playbackSession,
                         tabType = "16",
-                        accept = horizontalOnly(null),
                     ).page(page)
                 }
             android.util.Log.i(
@@ -287,7 +267,6 @@ internal class PublicFeedBackend(
                         http, recommendationAccount, cursor,
                         playbackSession = feedSession ?: playbackSession,
                         tabType = "36",
-                        accept = horizontalOnly(DramaCategory.COMIC),
                     ).page(page)
                 } else {
                     RecommendationFeed(

@@ -1082,15 +1082,15 @@ class ContentRepositoryTest {
             JSONObject().put("rank_hot-comic-drama/page", route)) + ";</script>"
         var calls = 0
         val repo = repository { calls++; html }
-        repo.warmRankPage(RankBoard.COMIC, 1)
-        val result = repo.rankPage(RankBoard.COMIC, 1)
+        repo.warmRankPage(SiteRankBoard.COMIC, 1)
+        val result = repo.rankPage(SiteRankBoard.COMIC, 1)
         assertEquals(1, calls)
         assertEquals("123", result.items.single().id)
         assertEquals(5, result.ranking!!.totalPages)
         assertTrue(result.hasMore)
-        repo.rankPage(RankBoard.COMIC, 1)
+        repo.rankPage(SiteRankBoard.COMIC, 1)
         assertEquals(2, calls)
-        assertThrows(IOException::class.java) { repo.rankPage(RankBoard.COMIC, 2) }
+        assertThrows(IOException::class.java) { repo.rankPage(SiteRankBoard.COMIC, 2) }
     }
 
     @Test
@@ -1124,7 +1124,7 @@ class ContentRepositoryTest {
             if (calls == 1) throw java.net.SocketTimeoutException("stalled stream")
             else currentRank(rankPayload(1, 2))
         }
-        val result = repo.rankPage(RankBoard.COMIC)
+        val result = repo.rankPage(SiteRankBoard.COMIC)
         assertEquals(2, calls)
         assertEquals(listOf("123"), result.items.map { it.id })
     }
@@ -1136,7 +1136,7 @@ class ContentRepositoryTest {
             calls += 1
             throw java.net.SocketTimeoutException("still stalled")
         }
-        assertThrows(IOException::class.java) { repo.rankPage(RankBoard.ALL) }
+        assertThrows(IOException::class.java) { repo.rankPage(SiteRankBoard.ALL) }
         assertEquals(2, calls)
     }
 

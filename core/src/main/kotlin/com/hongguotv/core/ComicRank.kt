@@ -9,7 +9,7 @@ import org.jsoup.nodes.Document
 
 /** Read the website's serialized data only; never execute its scripts. */
 internal object ComicRank {
-    fun parse(html: String, page: Int, board: RankBoard = RankBoard.COMIC): CatalogPage {
+    fun parse(html: String, page: Int, board: SiteRankBoard = SiteRankBoard.COMIC): CatalogPage {
         try {
             val document = Jsoup.parse(html)
             val route = runCatching {
@@ -123,7 +123,7 @@ internal object ComicRank {
         document: Document,
         html: String,
         page: Int,
-        board: RankBoard,
+        board: SiteRankBoard,
     ): CatalogPage {
         // Some responses contain rendered cards while the deferred JSON is still unresolved.
         val route =

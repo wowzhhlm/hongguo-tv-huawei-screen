@@ -737,7 +737,7 @@ fun main(args: Array<String>) {
     }
     if (args.contains("--tv-rankings")) {
         try {
-            for (board in RankBoard.entries) {
+            for (board in SiteRankBoard.entries) {
                 val snapshot = repository.rankSnapshot(board)
                 check(snapshot.items.isNotEmpty()) { "Empty ${board.name} board" }
                 println(
@@ -1220,6 +1220,10 @@ fun main(args: Array<String>) {
             repo.http.connectionPool.evictAll()
             repo.http.dispatcher.executorService.shutdown()
         }
+        return
+    }
+    if (args.contains("--passport-probe")) {
+        passportProbe(repository.http)
         return
     }
     if (args.contains("--official-qr-login")) {
@@ -3200,5 +3204,37 @@ private fun modelProbe(args: Array<String>) {
     } finally {
         repo.http.connectionPool.evictAll()
         repo.http.dispatcher.executorService.shutdown()
+    }
+}
+
+/**
+ * P1 登录重做真网探测（个位数请求，Q1 已批准）：
+ * 1) 新验证码链路 `POST /passport/mobile/send_code/v1/` 对明显无效的号码（不指向真实用户）
+ *    是否被 passport 业务层接受——返回业务错误码（号码/参数类）说明签名与公共参数通过，
+ *    返回风控/空响应/传输失败则保持旧口径；
+ * 2) 扫码展示端 `POST /passport/web/get_qrcode/` 是否仍能出码。
+ */
+private fun passportProbe(http: OkHttpClient) {
+    try {
+        val login = PassportLogin(http)
+        try {
+            val sent = login.send("10000000000")
+            println("probe[send] accepted=true; masked=${sent.maskedMobile}; retry=${sent.retrySeconds}")
+        } catch (failure: PassportFailure) {
+            println(
+                "probe[send] rejected; code=${failure.errorCode}; needsVerify=${failure.needsVerify}; message=${failure.message?.take(140)}"
+            )
+        } catch (error: Exception) {
+            println("probe[send] transport=${error.javaClass.simpleName}; message=${error.message?.take(140)}")
+        }
+        try {
+            val qr = WebLogin(http).qr()
+            println("probe[qr] ready=true; bytes=${qr.image.size}; expiresIn=${qr.expiresIn}; appUrl=${qr.appUrl.take(40)}")
+        } catch (error: Exception) {
+            println("probe[qr] failed=${error.javaClass.simpleName}; message=${error.message?.take(140)}")
+        }
+    } finally {
+        http.connectionPool.evictAll()
+        http.dispatcher.executorService.shutdown()
     }
 }

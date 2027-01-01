@@ -9,7 +9,7 @@ package com.hongguotv.core
  * 两者都取自榜单页 HTML，缺一不可——只换 route 不换 key 会解析到别的榜单数据。
  * 后三个是热播榜的内容类型子榜（官网「真人剧 / 漫剧 / AI 剧」分类），单独保留。
  */
-enum class RankBoard(val label: String, val route: String, val key: String) {
+enum class SiteRankBoard(val label: String, val route: String, val key: String) {
     ALL("热播榜", "hot-drama", "hongguo"),
     PRESTIGE("臻果榜", "prestige-drama", "hongguo-prestige"),
     SUBSCRIBE("预约榜", "subscribe-drama", "hongguo-subscribe"),
@@ -24,7 +24,7 @@ enum class RankBoard(val label: String, val route: String, val key: String) {
         get() = "rank_$route/page"
 }
 
-data class RankSnapshot(val board: RankBoard, val items: List<Series>, val ranking: ComicRanking) {
+data class SiteRankSnapshot(val board: SiteRankBoard, val items: List<Series>, val ranking: ComicRanking) {
     // Website tags mix genres with content types and cast/character names.
     // Only known genre tokens can become filters; never infer genres from prose.
     val topics: List<String>
@@ -73,7 +73,7 @@ class RankBrowserState(
     private val clock: () -> Long = System::currentTimeMillis,
     private val ttlMillis: Long = 10 * 60_000,
 ) {
-    var board = RankBoard.ALL
+    var board = RankBoard.ALL_RECOMMEND
     var topic = ""
     var page = 1
     var selectedId = ""
@@ -117,6 +117,16 @@ class RankBrowserState(
             page = 1
             selectedId = ""
         }
+    }
+
+    /**
+     * 切换一级分类（全部/漫剧/真人剧/AI剧）：优先沿用同名子榜（如「热播榜」→「热播榜」），
+     * 新的分类没有该子榜时落到该分类第一个子榜（官方默认「推荐榜」）。
+     */
+    fun selectChannel(channel: RankChannel) {
+        if (board.channel == channel) return
+        val next = channel.boards.firstOrNull { it.label == board.label } ?: channel.boards.first()
+        select(next)
     }
 
     fun filter(next: String) {

@@ -17,6 +17,20 @@ data class AccountCredentials(
     val deviceId: String = "",
     val installId: String = "",
     val device: Map<String, String> = emptyMap(),
+    /** passport 会话头 `x-tt-token`（扫码或验证码登录时平台下发）；空串表示平台未给。 */
+    val xTtToken: String = "",
+    /** 首次会话心跳（`/passport/token/beat/v2/` 的 `first_beat=true`）是否尚未发送。 */
+    val firstBeat: Boolean = true,
+    /** passport 账号号 `user_id`（字节账号体系，`sms_login` 响应 `data.user_id`）；0 表示未知。 */
+    val userId: Long = 0L,
+    /** passport 安全号 `sec_user_id`（`sms_login` 响应 `data.sec_user_id`）。 */
+    val secUserId: String = "",
+    /** passport 会话密钥 `session_key`（`sms_login` 响应 `data.session_key`）。 */
+    val sessionKey: String = "",
+    /** passport 响应头 `x-tt-multi-sids`（官方 SDK 存在本地 `multi_sids`）。 */
+    val multiSids: String = "",
+    /** passport 响应头 `x-tt-session-sign`（官方 SDK 存在本地 `session_sign`）。 */
+    val sessionSign: String = "",
 ) {
     fun toJson() =
         JSONObject()
@@ -24,6 +38,13 @@ data class AccountCredentials(
             .put("deviceId", deviceId)
             .put("installId", installId)
             .put("device", JSONObject(device))
+            .put("xTtToken", xTtToken)
+            .put("firstBeat", firstBeat)
+            .put("userId", userId)
+            .put("secUserId", secUserId)
+            .put("sessionKey", sessionKey)
+            .put("multiSids", multiSids)
+            .put("sessionSign", sessionSign)
             .toString()
 
     override fun toString() = "AccountCredentials([redacted])"
@@ -37,13 +58,16 @@ data class AccountCredentials(
                 json.str("deviceId"),
                 json.str("installId"),
                 device.keys().asSequence().associateWith { device.getString(it) },
+                json.optString("xTtToken", ""),
+                json.optBoolean("firstBeat", true),
+                json.optLong("userId", 0L),
+                json.optString("secUserId", ""),
+                json.optString("sessionKey", ""),
+                json.optString("multiSids", ""),
+                json.optString("sessionSign", ""),
             )
         }
     }
-}
-
-internal object AccountCredentialsParser {
-    fun parseHeader(value: String) = AccountCredentials(value)
 }
 
 data class CloudProfile(val id: String, val nickname: String)

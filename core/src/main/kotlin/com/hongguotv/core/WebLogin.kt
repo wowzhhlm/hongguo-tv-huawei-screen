@@ -8,6 +8,12 @@ import org.json.JSONObject
 
 /** One official website login session; its CSRF cookies survive send/verify/poll. */
 class WebLogin(http: OkHttpClient) {
+    /** 诊断日志钩子：core 是纯 JVM 不依赖 android.util.Log，由 UI 层注入输出通道。 */
+    var debugLog: ((String) -> Unit)? = null
+    private fun dlog(msg: String) {
+        debugLog?.invoke(msg.take(600))
+    }
+
     private val cookies = mutableListOf<Cookie>()
     private val client =
         http
@@ -47,14 +53,20 @@ class WebLogin(http: OkHttpClient) {
             }
             if (cookie.expiresAt > System.currentTimeMillis()) cookies += cookie
         }
+        response.header("x-tt-token")?.takeIf { it.isNotBlank() }?.let { xTtToken = it }
         return response
     }
+
+    @Volatile private var xTtToken = ""
 
     private var token = ""
     private var mobile = ""
     private var sent = false
 
     data class Qr(val image: ByteArray, val expiresIn: Int, val appUrl: String = "")
+
+    /** 官网 web 短信接口的回执（手机遥控网页端登录用），[maskedMobile] 为平台回显的打码号码。 */
+    data class Sent(val maskedMobile: String, val retrySeconds: Int)
 
     /** 扫码轮询结果；REFRESH 表示服务端要求换一张二维码（桌面版 status=4）。 */
     enum class PollState { WAITING, SCANNED, REFRESH, CONFIRMED }
@@ -75,29 +87,42 @@ class WebLogin(http: OkHttpClient) {
                 "language" to "zh",
             ) + params)
             .forEach { (k, v) -> url.addQueryParameter(k, v) }
+        val requestUrl = url.build()
         val request =
             Request.Builder()
-                .url(url.build())
+                .url(requestUrl)
                 .header("User-Agent", UA)
                 .header("Referer", "$BASE/")
                 .header("Origin", BASE)
                 .header("Accept", "application/json, text/javascript")
         cookies
-            .firstOrNull { it.name == "passport_csrf_token" && it.matches(url.build()) }
+            .firstOrNull { it.name == "passport_csrf_token" && it.matches(requestUrl) }
             ?.let { request.header("x-tt-passport-csrf-token", it.value) }
         if (data != null)
             request.post(FormBody.Builder().apply { data.forEach { (k, v) -> add(k, v) } }.build())
-        return execute(request.build()).use { JSONObject(cloudResponse(it)) }
+        return execute(request.build()).use { response ->
+            val body = cloudResponse(response)
+            dlog(
+                "$path http=${response.code} " +
+                    "setCookie=${Cookie.parseAll(requestUrl, response.headers).map { cookie -> cookie.name }} body=$body"
+            )
+            JSONObject(body)
+        }
     }
 
     private fun checked(reply: JSONObject): JSONObject {
         val data = reply.optJSONObject("data") ?: throw IOException("官网登录返回格式异常")
         if (reply.optString("message") != "success") {
             val code = data.optInt("error_code", -1)
+            val verify = data.has("verify_center_decision_conf")
             val message =
-                if (data.has("verify_center_decision_conf")) "红果要求完成滑块验证，请改用扫码登录"
+                if (verify) "红果要求完成滑块验证，请改用扫码登录"
                 else data.optString("description").ifBlank { "官网登录失败" }
-            throw PhoneLogin.Failure("$message（错误码 $code）", code, code == 1102)
+            throw PassportFailure(
+                "$message（错误码 $code）",
+                code,
+                needsVerify = verify,
+            )
         }
         return data
     }
@@ -170,7 +195,9 @@ class WebLogin(http: OkHttpClient) {
         if (status in listOf("2", "scanned")) return PollState.SCANNED
         if (status in listOf("3", "confirmed")) {
             val redirect = data.optString("redirect_url")
+            dlog("confirmed redirect=$redirect cookies=${cookies.map { it.name }}")
             if (redirect.isNotBlank()) finishRedirect(redirect)
+            dlog("after-redirect cookies=${cookies.map { it.name }} hasSession=${hasSession()}")
             return PollState.CONFIRMED
         }
         return PollState.WAITING
@@ -203,6 +230,7 @@ class WebLogin(http: OkHttpClient) {
                             .build()
                     )
                     .use { response ->
+                        dlog("redirect hop ${url.host}${url.encodedPath} http=${response.code} loc=${response.header("Location")}")
                         if (response.isRedirect)
                             response.header("Location")?.let { url.resolve(it) }
                         else {
@@ -217,7 +245,7 @@ class WebLogin(http: OkHttpClient) {
         throw IOException("登录确认跳转次数过多")
     }
 
-    fun send(number: String): PhoneLogin.Sent {
+    fun send(number: String): Sent {
         if (cookies.none { it.name == "passport_csrf_token" }) qr()
         mobile = if (number.startsWith("+")) number else "+86 $number"
         val data =
@@ -233,7 +261,7 @@ class WebLogin(http: OkHttpClient) {
                 )
             )
         sent = true
-        return PhoneLogin.Sent(
+        return Sent(
             data.optString("mobile").ifBlank { "你的手机" },
             data.optInt("retry_time", 60),
         )
@@ -267,11 +295,14 @@ class WebLogin(http: OkHttpClient) {
         check(hasSession()) { "官网尚未下发登录态，请先在手机确认登录" }
         checked(call("/passport/account/info/v2/"))
         return AccountCredentials(
-            cookies
-                .filter {
-                    it.matches(BASE.toHttpUrl()) && it.expiresAt > System.currentTimeMillis()
-                }
-                .joinToString("; ") { "${it.name}=${it.value}" }
+            cookie =
+                cookies
+                    .filter {
+                        it.matches(BASE.toHttpUrl()) && it.expiresAt > System.currentTimeMillis()
+                    }
+                    .joinToString("; ") { "${it.name}=${it.value}" },
+            xTtToken = xTtToken,
+            firstBeat = true,
         )
     }
 
@@ -308,7 +339,7 @@ class WebLogin(http: OkHttpClient) {
 
         internal fun mix(value: String) =
             value.toByteArray(Charsets.UTF_8).joinToString("") {
-                ((it.toInt() and 255) xor 5).toString(16)
+                ((it.toInt() and 255) xor 5).toString(16).padStart(2, '0')
             }
     }
 }

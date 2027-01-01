@@ -10,8 +10,11 @@ import org.json.JSONObject
 object FeedStartupSnapshot {
     private const val MAX_AGE = 10 * 60 * 1000L
 
-    /** 推荐数据源/排序策略标识；策略变化后旧首屏缓存自动失效（避免继续展示旧题材批次）。 */
-    const val POLICY = "official-feed-v6-mobile"
+    /**
+     * 推荐数据源/排序策略标识；策略变化后旧首屏缓存自动失效（避免继续展示旧策略结果）。
+     * v7（v0.24.36）：撤掉客户端竖屏过滤与本地重排，服务端推荐顺序原样渲染。
+     */
+    const val POLICY = "official-feed-v7-server-order"
 
     fun encode(page: CatalogPage, now: Long): String {
         val root = JSONObject(CatalogSnapshot.encode(page.items, page.hasMore, now))

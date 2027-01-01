@@ -528,7 +528,7 @@ constructor(
     private val warmDiscovery = WarmPageCache<FilteredDiscoveryPage>(4)
     private val warmDetails = WarmPageCache<Detail>(12)
 
-    fun warmRankPage(board: RankBoard, page: Int): CatalogPage = fetchRankPage(board, page).also {
+    fun warmRankPage(board: SiteRankBoard, page: Int): CatalogPage = fetchRankPage(board, page).also {
         warmRanks.put("${board.name}:$page", it)
     }
     fun warmDiscovery(): FilteredDiscoveryPage = fetchFilteredDiscovery(DiscoverySelection(), null).also {
@@ -536,10 +536,10 @@ constructor(
     }
     fun warmDetail(id: String) { warmDetails.put(id, fetchDetail(id)) }
 
-    fun rankPage(board: RankBoard, page: Int = 1): CatalogPage =
+    fun rankPage(board: SiteRankBoard, page: Int = 1): CatalogPage =
         warmRanks.take("${board.name}:$page") ?: fetchRankPage(board, page)
 
-    private fun fetchRankPage(board: RankBoard, page: Int): CatalogPage {
+    private fun fetchRankPage(board: SiteRankBoard, page: Int): CatalogPage {
         require(page in 1..100)
         // 榜单走收紧超时的专用客户端并重试一次瞬时失败；ttwid 由内存 Cookie 罐自动携带。
         val body =
@@ -547,7 +547,7 @@ constructor(
         return ComicRank.parse(body, page, board)
     }
 
-    fun rankSnapshot(board: RankBoard): RankSnapshot {
+    fun rankSnapshot(board: SiteRankBoard): SiteRankSnapshot {
         val first = rankPage(board)
         val meta = first.ranking ?: throw IOException("榜单信息缺失")
         // Public boards currently expose 100 entries across five pages. Never claim
@@ -561,7 +561,7 @@ constructor(
             rows += next.items
             positions.putAll(next.ranking.positions)
         }
-        return RankSnapshot(board, rows.distinctBy { it.id }, meta.copy(positions = positions))
+        return SiteRankSnapshot(board, rows.distinctBy { it.id }, meta.copy(positions = positions))
     }
 
     fun home(page: Int = 1, type: ContentType = ContentType.SHORT): CatalogPage {

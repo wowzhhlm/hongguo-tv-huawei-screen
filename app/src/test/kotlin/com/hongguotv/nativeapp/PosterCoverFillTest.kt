@@ -148,9 +148,9 @@ class PosterCoverFillTest {
             val rankState =
                 RankBrowserState().apply {
                     endRefresh(
-                        RankBoard.ALL,
+                        RankBoard.ALL_RECOMMEND,
                         RankSnapshot(
-                            RankBoard.ALL,
+                            RankBoard.ALL_RECOMMEND,
                             items,
                             ComicRanking(positions, 1, "今日更新"),
                         ),

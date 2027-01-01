@@ -21,7 +21,10 @@ internal class RankingScreen(
     private val more: (Series, View) -> Unit,
     private val load: (RankBoard, ((RankSnapshot?, String?) -> Unit)) -> Unit,
 ) : LinearLayout(activity) {
-    private val controls = mutableListOf<TextView>()
+    private val channelControls = mutableListOf<Pair<RankChannel, TextView>>()
+    private var boardControls = listOf<Pair<RankBoard, TextView>>()
+    private var controls: List<TextView> = emptyList()
+    private lateinit var boardStrip: LinearLayout
     private val heading = label("热播排行榜", 22f)
     private val subtitle = label("", 12f, TvStyle.muted)
     private val body = LinearLayout(activity).apply { orientation = VERTICAL }
@@ -71,59 +74,50 @@ internal class RankingScreen(
         title.addView(heading, params(0).apply { weight = 1f })
         title.addView(label("方向键选剧  ·  确定看详情  ·  长按更多", 12f, TvStyle.muted))
         addView(title)
-        val bar = row()
-        // 榜单有十个（官方七榜 + 真人剧/漫剧/AI 剧三个类型榜），一行放不下时会挤掉
-        // 右侧「筛选题材 / 刷新」。改成横向滚动条：榜单区可滚、筛选与刷新始终可见。
+        // 两级标签（与官方 App 首页 cell_selector 一致）：
+        // 上行为一级频道（全部/漫剧/真人剧/AI剧），下行为该频道的子榜横滚条；
+        // 右侧「筛选题材 / 刷新」始终可见，不随榜单数量挤压。
+        val bar = LinearLayout(activity).apply { orientation = VERTICAL }
+        val channelRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        RankChannel.entries.forEach { channel ->
+            val control =
+                button(channel.label) {
+                        if (state.board.channel == channel) return@button
+                        state.selectChannel(channel)
+                        rebuildBoardStrip()
+                        markControls()
+                        render()
+                        maybeRefresh(state.board)
+                    }
+                    .apply { isSelected = state.board.channel == channel }
+            channelRow.addView(control, params().apply { width = dp(76); rightMargin = dp(6) })
+            channelControls += channel to control
+        }
+        bar.addView(channelRow)
+        val controlsRow = row()
         val strip = android.widget.HorizontalScrollView(activity).apply {
             isHorizontalScrollBarEnabled = false
             isFillViewport = false
             isFocusable = false
             clipToPadding = false
         }
-        val boardRow = LinearLayout(activity).apply {
+        boardStrip = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        RankBoard.entries.forEach { board ->
-            val control =
-                button(board.label) {
-                        // 每榜独立异步：TTL 内的缓存直接渲染零请求；未缓存或过期则后台
-                        // 拉取该榜，其他榜单的在途请求不受影响，切换不会让任何读取重来。
-                        if (state.board == board) return@button
-                        state.select(board)
-                        markControls()
-                        render()
-                        maybeRefresh(board)
-                    }
-                    .apply {
-                        isSelected = state.board == board
-                        nextFocusUpId = id
-                    }
-            // 榜单数增加后按钮宽度按数量收缩，尽量让常看的几个榜一屏排开。
-            val buttonWidth = if (RankBoard.entries.size > 6) 84 else 92
-            boardRow.addView(
-                control,
-                params().apply {
-                    width = dp(buttonWidth)
-                    rightMargin = dp(if (RankBoard.entries.size > 6) 6 else 8)
-                },
-            )
-            controls += control
-        }
-        strip.addView(boardRow, params(-2, -2))
-        bar.addView(strip, LinearLayout.LayoutParams(0, -2).apply { weight = 1f })
+        strip.addView(boardStrip, params(-2, -2))
+        controlsRow.addView(strip, LinearLayout.LayoutParams(0, -2).apply { weight = 1f })
         filterButton = button("筛选题材") { chooseTopic() }.apply { nextFocusUpId = id }
         refreshButton = button("刷新") { maybeRefresh(state.board, force = true) }
             .apply { nextFocusUpId = id }
-        bar.addView(filterButton, params(-2).apply { leftMargin = dp(8) })
-        bar.addView(refreshButton, params(-2).apply { leftMargin = dp(8) })
-        controls += filterButton
-        controls += refreshButton
-        controls.forEachIndexed { i, v ->
-            v.nextFocusLeftId = controls.getOrNull(i - 1)?.id ?: v.id
-            v.nextFocusRightId = controls.getOrNull(i + 1)?.id ?: v.id
-        }
-        nav.forEach { it.nextFocusDownId = controls[state.board.ordinal].id }
+        controlsRow.addView(filterButton, params(-2).apply { leftMargin = dp(8) })
+        controlsRow.addView(refreshButton, params(-2).apply { leftMargin = dp(8) })
+        bar.addView(controlsRow)
+        rebuildBoardStrip()
+        nav.forEach { it.nextFocusDownId = currentBoardButton().id }
         addView(bar)
         subtitle.setPadding(0, dp(4), 0, dp(5))
         subtitle.maxLines = 2
@@ -190,19 +184,69 @@ internal class RankingScreen(
         super.requestChildFocus(child, focused)
     }
 
+    private fun currentBoardButton(): TextView =
+        boardControls.firstOrNull { it.first == state.board }?.second
+            ?: boardControls.firstOrNull()?.second
+            ?: filterButton
+
+    /**
+     * 按当前频道重建子榜按钮行，并重排整条焦点链：
+     * 频道行 → 子榜行 → 筛选/刷新；侧边入口与频道行的下焦点都落在当前子榜上。
+     */
+    private fun rebuildBoardStrip() {
+        val strip = boardStrip
+        strip.removeAllViews()
+        boardControls =
+            state.board.channel.boards.map { board ->
+                val control =
+                    button(board.label) {
+                            // 每榜独立异步：TTL 内的缓存直接渲染零请求；未缓存或过期则后台
+                            // 拉取该榜，其他榜单的在途请求不受影响，切换不会让任何读取重来。
+                            if (state.board == board) return@button
+                            state.select(board)
+                            markControls()
+                            render()
+                            maybeRefresh(board)
+                        }
+                        .apply {
+                            isSelected = state.board == board
+                            nextFocusUpId =
+                                channelControls
+                                    .firstOrNull { it.first == state.board.channel }
+                                    ?.second?.id ?: id
+                        }
+                strip.addView(control, params().apply { width = dp(84); rightMargin = dp(6) })
+                board to control
+            }
+        controls = boardControls.map { it.second } + filterButton + refreshButton
+        controls.forEachIndexed { i, v ->
+            v.nextFocusLeftId = controls.getOrNull(i - 1)?.id ?: v.id
+            v.nextFocusRightId = controls.getOrNull(i + 1)?.id ?: v.id
+        }
+        val boardButton = currentBoardButton()
+        channelControls.forEach { (_, control) -> control.nextFocusDownId = boardButton.id }
+        nav.forEach { it.nextFocusDownId = boardButton.id }
+    }
+
     private fun markControls() {
-        RankBoard.entries.forEachIndexed { i, b ->
-            controls[i].isSelected = state.board == b
-            controls[i].text = b.label + if (state.isRefreshing(b)) " …" else ""
-            controls[i].setTextColor(if (state.board == b) TvStyle.accent else TvStyle.text)
-            controls[i].background = TvStyle.card(activity, controls[i].hasFocus(), state.board == b)
+        channelControls.forEach { (channel, control) ->
+            val selected = state.board.channel == channel
+            control.isSelected = selected
+            control.setTextColor(if (selected) TvStyle.accent else TvStyle.text)
+            control.background = TvStyle.card(activity, control.hasFocus(), selected)
+        }
+        boardControls.forEach { (board, control) ->
+            control.isSelected = state.board == board
+            control.text = board.label + if (state.isRefreshing(board)) " …" else ""
+            control.setTextColor(if (state.board == board) TvStyle.accent else TvStyle.text)
+            control.background = TvStyle.card(activity, control.hasFocus(), state.board == board)
         }
         refreshButton.text = if (state.isRefreshing(state.board)) "读取中…" else "刷新"
         heading.text = if (state.board.label.endsWith("榜")) state.board.label else "${state.board.label}榜"
     }
 
     fun start(force: Boolean, focusNav: Boolean) {
-        if (focusNav) nav[2].requestFocus() else controls[state.board.ordinal].requestFocus()
+        if (focusNav) nav[2].requestFocus() else currentBoardButton().requestFocus()
         // 进入页面时 TTL 内的缓存直接展示；是否续期由状态机判断，不做模态等待。
         maybeRefresh(state.board, force = force && !state.isFresh(state.board))
         if (!state.isRefreshing(state.board) && !focusNav && state.selectedId.isNotEmpty()) {
@@ -317,7 +361,8 @@ internal class RankingScreen(
         val all = snapshot?.filtered(state.topic).orEmpty()
         subtitle.text =
             snapshot?.let {
-                "${it.ranking.updatedText.ifBlank { "来源：红果官网热播榜" }}  ·  ${it.items.size} 部${if(state.topic.isNotEmpty()) "  ·  ${state.topic} ${all.size} 部（保留原榜名次）" else "  ·  筛选覆盖本榜全部作品"}"
+                "${it.ranking.updatedText.ifBlank { "来源：红果 App 排行榜" }}  ·  ${it.items.size} 部${if(state.topic.isNotEmpty()) "  ·  ${state.topic} ${all.size} 部（保留原榜名次）" else "  ·  筛选覆盖本榜全部作品"}" +
+                    if (state.board.personalized) "  ·  个性化排序，登录后与手机端账号一致" else ""
             } ?: "选择榜单，发现下一部好剧"
         // 静默续期：旧榜单继续展示，只在状态行末尾提示后台更新。
         if (snapshot != null && state.isRefreshing(state.board))
@@ -341,7 +386,7 @@ internal class RankingScreen(
             ContinuousCatalogView(
                 activity,
                 6,
-                controls[state.board.ordinal],
+                currentBoardButton(),
                 { item, recycled ->
                     val card = recycled as? CatalogPosterCard ?: CatalogPosterCard(activity)
                     card.show(item, snapshot?.ranking?.positions?.get(item.id))

@@ -45,9 +45,9 @@ class RankingScreenTest {
                 (1..25).map { Series(it.toString(), "剧$it", tags = if (it == 25) "系统" else "穿越") }
             // 经 endRefresh 播种新鲜缓存：进入与切换都不应再触发请求。
             state.endRefresh(
-                RankBoard.ALL,
+                RankBoard.ALL_RECOMMEND,
                 RankSnapshot(
-                    RankBoard.ALL,
+                    RankBoard.ALL_RECOMMEND,
                     items,
                     ComicRanking(
                         items.associate { it.id to RankPosition(it.id.toInt() + 10, "100万热度") },
@@ -164,9 +164,9 @@ class RankingScreenTest {
         val tools = TvTools(activity)
         try {
             val state = RankBrowserState()
-            state.snapshots[RankBoard.ALL] =
+            state.snapshots[RankBoard.ALL_RECOMMEND] =
                 RankSnapshot(
-                    RankBoard.ALL,
+                    RankBoard.ALL_RECOMMEND,
                     listOf(Series("1", "已有作品")),
                     ComicRanking(emptyMap(), 1, ""),
                 )
@@ -237,16 +237,16 @@ class RankingScreenTest {
                     { _, _ -> },
                 ) { board, done ->
                     requested += board
-                    if (board == RankBoard.ALL) stale = done
+                    if (board == RankBoard.ALL_RECOMMEND) stale = done
                 }
             activity.setContentView(FrameLayout(activity).apply { addView(screen) })
             screen.start(true, true)
-            assertEquals(listOf(RankBoard.ALL), requested)
+            assertEquals(listOf(RankBoard.ALL_RECOMMEND), requested)
 
             // 加载尚未返回时切榜：两个榜单各自在途、互不取消，切换即时生效。
             controlButtons(screen)[1].performClick()
-            assertEquals(RankBoard.PRESTIGE, state.board)
-            assertEquals(listOf(RankBoard.ALL, RankBoard.PRESTIGE), requested)
+            assertEquals(RankBoard.ALL_HOT, state.board)
+            assertEquals(listOf(RankBoard.ALL_RECOMMEND, RankBoard.ALL_HOT), requested)
 
             // 第一个榜的失败回调在后台返回：只写入状态，不覆盖当前榜的界面。
             val loadingText = statusLine(screen).text.toString()
@@ -266,12 +266,12 @@ class RankingScreenTest {
         try {
             val state = RankBrowserState()
             state.endRefresh(
-                RankBoard.ALL,
-                RankSnapshot(RankBoard.ALL, listOf(Series("1", "综合")), ComicRanking(emptyMap(), 1, "")),
+                RankBoard.ALL_RECOMMEND,
+                RankSnapshot(RankBoard.ALL_RECOMMEND, listOf(Series("1", "综合")), ComicRanking(emptyMap(), 1, "")),
             )
             state.endRefresh(
-                RankBoard.PRESTIGE,
-                RankSnapshot(RankBoard.PRESTIGE, listOf(Series("2", "臻果")), ComicRanking(emptyMap(), 1, "")),
+                RankBoard.ALL_HOT,
+                RankSnapshot(RankBoard.ALL_HOT, listOf(Series("2", "臻果")), ComicRanking(emptyMap(), 1, "")),
             )
             val nav =
                 (0..7).map {
@@ -295,7 +295,7 @@ class RankingScreenTest {
             layout(screen)
             controlButtons(screen)[1].performClick()
             layout(screen)
-            assertEquals(RankBoard.PRESTIGE, state.board)
+            assertEquals(RankBoard.ALL_HOT, state.board)
             assertNotNull(screen.findViewWithTag<View>("2"))
         } finally {
             tools.destroy()
@@ -331,19 +331,19 @@ class RankingScreenTest {
             activity.setContentView(FrameLayout(activity).apply { addView(screen) })
             screen.start(true, true)
             controlButtons(screen)[1].performClick() // 两个榜并行在途
-            assertEquals(setOf(RankBoard.ALL, RankBoard.PRESTIGE), pending.keys)
+            assertEquals(setOf(RankBoard.ALL_RECOMMEND, RankBoard.ALL_HOT), pending.keys)
 
             // 离开当前榜后，后台读取照常完成并写入缓存。
-            pending.getValue(RankBoard.ALL)(
-                RankSnapshot(RankBoard.ALL, listOf(Series("1", "综合")), ComicRanking(emptyMap(), 1, "")),
+            pending.getValue(RankBoard.ALL_RECOMMEND)(
+                RankSnapshot(RankBoard.ALL_RECOMMEND, listOf(Series("1", "综合")), ComicRanking(emptyMap(), 1, "")),
                 null,
             )
-            assertNotNull(state.snapshots[RankBoard.ALL])
+            assertNotNull(state.snapshots[RankBoard.ALL_RECOMMEND])
 
             // 切回已完成的榜：TTL 内零新请求，直接展示。
             controlButtons(screen)[0].performClick()
             layout(screen)
-            assertEquals(setOf(RankBoard.ALL, RankBoard.PRESTIGE), pending.keys)
+            assertEquals(setOf(RankBoard.ALL_RECOMMEND, RankBoard.ALL_HOT), pending.keys)
             assertNotNull(screen.findViewWithTag<View>("1"))
         } finally {
             tools.destroy()
@@ -356,8 +356,8 @@ class RankingScreenTest {
         var now = 0L
         val state = RankBrowserState(clock = { now }, ttlMillis = 10 * 60_000)
         state.endRefresh(
-            RankBoard.ALL,
-            RankSnapshot(RankBoard.ALL, listOf(Series("1", "旧综合")), ComicRanking(emptyMap(), 1, "")),
+            RankBoard.ALL_RECOMMEND,
+            RankSnapshot(RankBoard.ALL_RECOMMEND, listOf(Series("1", "旧综合")), ComicRanking(emptyMap(), 1, "")),
         )
         now += 10 * 60_000 + 1 // 缓存过期
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
@@ -454,8 +454,8 @@ class RankingScreenTest {
                     s.id to RankPosition(idx + 1, if (idx == 0) "9437万热度" else "${9000 - idx}万热度")
                 }.toMap()
             rankState.endRefresh(
-                RankBoard.ALL,
-                RankSnapshot(RankBoard.ALL, items, ComicRanking(positions, 1, "今日已更新")),
+                RankBoard.ALL_RECOMMEND,
+                RankSnapshot(RankBoard.ALL_RECOMMEND, items, ComicRanking(positions, 1, "今日已更新")),
             )
 
             MainActivity::class
@@ -476,7 +476,7 @@ class RankingScreenTest {
             layoutFullHd()
 
             val screen = views(decor).filterIsInstance<RankingScreen>().single()
-            val allButton = controlButtons(screen)[RankBoard.ALL.ordinal]
+            val allButton = controlButtons(screen)[RankBoard.ALL_RECOMMEND.ordinal]
             assertTrue(allButton.requestFocus())
             layoutFullHd()
             assertTrue("Expected 综合 tab button to hold focus", allButton.hasFocus())
@@ -570,8 +570,8 @@ class RankingScreenTest {
                 items.mapIndexed { idx, s -> s.id to RankPosition(idx + 1, "${9437 - idx}万热度") }
                     .toMap()
             state.endRefresh(
-                RankBoard.ALL,
-                RankSnapshot(RankBoard.ALL, items, ComicRanking(positions, 1, "今日已更新")),
+                RankBoard.ALL_RECOMMEND,
+                RankSnapshot(RankBoard.ALL_RECOMMEND, items, ComicRanking(positions, 1, "今日已更新")),
             )
             val nav =
                 (0..6).map {

@@ -756,6 +756,12 @@ class RecommendationFeed(
                                     row.optLong("followed_cnt", row.optLong("favorite_cnt", 0))
                                         .coerceAtLeast(0),
                                 plays = row.optLong("series_play_cnt", 0).coerceAtLeast(0),
+                                // 手机端推荐流的热度分：优先 hot_score_data.score（HotScoreData），
+                                // 兜底 hot_score；缺失时由首页详情回填补齐。
+                                hotScore =
+                                    row.optJSONObject("hot_score_data")?.optLong("score", 0)
+                                        ?.takeIf { it > 0 }
+                                        ?: row.optLong("hot_score", 0).coerceAtLeast(0),
                                 vertical = recommendationVertical(outer, row),
                             )
                     }

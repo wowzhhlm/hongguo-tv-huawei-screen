@@ -78,7 +78,7 @@ class WebLoginTest {
                     }
                 }
             )
-        val failure = assertThrows(PhoneLogin.Failure::class.java) { login.send("13800138000") }
+        val failure = assertThrows(PassportFailure::class.java) { login.send("13800138000") }
         assertEquals(1105, failure.errorCode)
         assertEquals(2, calls)
         assertTrue(failure.message.orEmpty().contains("扫码"))

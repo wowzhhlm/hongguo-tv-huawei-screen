@@ -59,12 +59,6 @@ class Library(context: Context) {
             put("startupTab", viewing.startupPage)
         }
     /** 推荐页是否屏蔽竖屏短剧（对齐桌面版"不想看的类型"体验）。 */
-    var hideVerticalFeed: Boolean
-        get() = viewing.hideVerticalFeed
-        set(value) {
-            viewing = viewing.copy(hideVerticalFeed = value)
-            put("hideVerticalFeed", value)
-        }
 
     /** 首页推荐模式：default / hot / new。 */
     var homeFeedMode: String
@@ -210,22 +204,6 @@ class Library(context: Context) {
     fun queued(id: String) = state().queued(id)
 
     fun history(): List<WatchProgress> = state().history()
-
-    /** TV 推荐排序用的本地偏好快照：历史、收藏、追剧与已看/隐藏记录，不区分是否登录。 */
-    fun feedPreference(
-        now: Long = System.currentTimeMillis(),
-        category: DramaCategory? = null,
-    ): TvFeedRanker.Preference {
-        val current = state()
-        return TvFeedRanker.preference(
-            history = current.history(),
-            favorites = current.favorites(),
-            later = current.later(),
-            watched = current.watched(),
-            hidden = current.hidden(),
-            now = now,
-        ).copy(hideVertical = viewing.hideVerticalFeed && TvFeedRanker.appliesHideVertical(category))
-    }
 
     fun progress(id: String): WatchProgress? = state().progress(id)
 

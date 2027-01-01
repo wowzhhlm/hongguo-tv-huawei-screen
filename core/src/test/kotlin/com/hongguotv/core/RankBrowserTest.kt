@@ -11,7 +11,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RankBrowserTest {
-    private fun page(board: RankBoard, p: Int, total: Int = 2): String {
+    private fun page(board: SiteRankBoard, p: Int, total: Int = 2): String {
         val row =
             JSONObject()
                 .put("seriesId", (100 + p).toString())
@@ -33,7 +33,7 @@ class RankBrowserTest {
 
     @Test
     fun allVerifiedBoardsUseTheirOwnRoutesAndIncludeLaterPageTopics() {
-        for (board in RankBoard.entries) {
+        for (board in SiteRankBoard.entries) {
             var requests = 0
             val http =
                 OkHttpClient.Builder()
@@ -65,7 +65,7 @@ class RankBrowserTest {
     @Test
     fun wrongBoardNeverFallsBackToAnotherRanking() {
         assertThrows(IOException::class.java) {
-            ComicRank.parse(page(RankBoard.REAL, 1), 1, RankBoard.AI)
+            ComicRank.parse(page(SiteRankBoard.REAL, 1), 1, SiteRankBoard.AI)
         }
     }
 
@@ -81,12 +81,12 @@ class RankBrowserTest {
                         .protocol(Protocol.HTTP_1_1)
                         .code(200)
                         .message("OK")
-                        .body(page(RankBoard.ALL, 1).toResponseBody())
+                        .body(page(SiteRankBoard.ALL, 1).toResponseBody())
                         .build()
                 }
                 .build()
         assertThrows(IOException::class.java) {
-            ContentRepository(http).rankSnapshot(RankBoard.ALL)
+            ContentRepository(http).rankSnapshot(SiteRankBoard.ALL)
         }
         val tooLarge =
             OkHttpClient.Builder()
@@ -96,20 +96,20 @@ class RankBrowserTest {
                         .protocol(Protocol.HTTP_1_1)
                         .code(200)
                         .message("OK")
-                        .body(page(RankBoard.ALL, 1, 6).toResponseBody())
+                        .body(page(SiteRankBoard.ALL, 1, 6).toResponseBody())
                         .build()
                 }
                 .build()
         assertThrows(IOException::class.java) {
-            ContentRepository(tooLarge).rankSnapshot(RankBoard.ALL)
+            ContentRepository(tooLarge).rankSnapshot(SiteRankBoard.ALL)
         }
     }
 
     @Test
     fun numericMetadataIsNotExposedAsATopic() {
         val snapshot =
-            RankSnapshot(
-                RankBoard.COMIC,
+            SiteRankSnapshot(
+                SiteRankBoard.COMIC,
                 listOf(Series("1", "剧", tags = "205 · 系统 · 穿越")),
                 ComicRanking(emptyMap(), 1, ""),
             )
@@ -121,8 +121,8 @@ class RankBrowserTest {
     @Test
     fun websiteCastAndContentTypesDoNotBecomeGenreFilters() {
         val snapshot =
-            RankSnapshot(
-                RankBoard.ALL,
+            SiteRankSnapshot(
+                SiteRankBoard.ALL,
                 listOf(
                     Series("1", "剧一", tags = "漫剧 · 玄幻 · 姜月初 · 百花宗主"),
                     Series("2", "剧二", tags = "真人剧 · 家庭 · 张艳 · 杨凯文"),
@@ -148,7 +148,7 @@ class RankBrowserTest {
         state.topic = "穿越"
         state.page = 3
         state.selectedId = "123"
-        state.select(RankBoard.AI)
+        state.select(RankBoard.AI_RECOMMEND)
         assertEquals("", state.topic)
         assertEquals(1, state.page)
         assertEquals("", state.selectedId)

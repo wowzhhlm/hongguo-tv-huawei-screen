@@ -5,6 +5,7 @@ package com.hongguotv.nativeapp
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.graphics.Typeface
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -141,13 +142,19 @@ class AccountController(private val activity: Activity, private val play: (Cloud
             .dns(com.hongguotv.core.DohDns.DEFAULT)
             .build()
     private val store = AccountStore(activity)
-    private val phoneRetryGate = PhoneLogin.RetryGate { android.os.SystemClock.elapsedRealtime() }
+    private val phoneRetryGate = PassportLogin.RetryGate { android.os.SystemClock.elapsedRealtime() }
+    // passport 会话心跳（/passport/token/beat/v2/，60 秒一次）；独立于 cloud worker，不占用 busy。
+    private val beatWorker =
+        Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "hongguotv-passport-beat").apply { isDaemon = true }
+        }
+    @Volatile private var beatTask: java.util.concurrent.ScheduledFuture<*>? = null
     @Volatile private var generation = 0
     @Volatile private var closed = false
     private var accountRestored = false
     private var accountRestoreFailed = false
-    private var credentials: AccountCredentials? = null
-    private var profile: CloudProfile? = null
+    @Volatile private var credentials: AccountCredentials? = null
+    @Volatile private var profile: CloudProfile? = null
     private var history = emptyList<CloudProgress>()
     private var historyLoaded = false
     private val acceptedReservations = mutableSetOf<String>()
@@ -598,7 +605,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
             }
 
         lateinit var phoneDialog: AlertDialog
-        var login: PhoneLogin? = null
+        var login: PassportLogin? = null
         var requestInFlight = false
         var resendAt = 0L
         var countdown: Runnable? = null
@@ -671,11 +678,15 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                     startCountdown(0)
                     phoneDialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = true
                     hint.text = safeError(failure)
-                    if (failure is PhoneLogin.Failure && failure.retrySeconds > 0) {
+                    if (failure is PassportFailure && failure.retrySeconds > 0) {
                         phoneDialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = false
                         startCountdown(failure.retrySeconds)
-                    } else if (failure is PhoneLogin.Failure && !failure.canRetryCode)
-                        phoneLoginFailure(failure)
+                    } else {
+                        val upSms = (failure as? PassportFailure)?.upSms
+                        if (upSms != null) showUpSmsVerify(upSms, value, current)
+                        else if (failure is PassportFailure && failure.needsVerify)
+                            phoneLoginFailure(failure)
+                    }
                 },
             )
         }
@@ -693,14 +704,13 @@ class AccountController(private val activity: Activity, private val play: (Cloud
             val number =
                 runCatching {
                         // 直接粘贴完整国际号码时按 +区号 解析，否则用下拉选中的区号拼接。
-                        if (typed.startsWith("+")) PhoneLogin.parse(typed)
-                        else PhoneLogin.format(country, typed)
+                        if (typed.startsWith("+")) PassportLogin.parse(typed)
+                        else PassportLogin.format(country, typed)
                     }
                     .getOrElse {
                         hint.text = safeError(it)
                         return@setOnClickListener
                     }
-            val fresh = PhoneLogin(phoneHttp, phoneRetryGate)
             login = null
             requestInFlight = true
             phoneDialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = false
@@ -709,8 +719,23 @@ class AccountController(private val activity: Activity, private val play: (Cloud
             send.text = "发送中…"
             hint.text = "正在发送验证码…"
             task(
-                { fresh.send(number) },
-                { sent ->
+                {
+                    // 2046 根因：静态画像的 device_id 来自公开仓库抓包值，被服务端视为
+                    // 高风险设备。登录前先匿名注册一台真实设备身份，签名/query/Cookie
+                    // 全程用它；注册失败回退静态画像，不阻断登录。
+                    val registered = runCatching { client.registerDevice() }.getOrNull()
+                    val fresh =
+                        PassportLogin(
+                            phoneHttp,
+                            phoneRetryGate,
+                            PassportLogin.loginDevice(registered),
+                            registered?.cookies ?: emptyMap(),
+                        )
+                    fresh.debugLog = { android.util.Log.i("HongguoTV", "SMSWEB $it") }
+                    val sent = fresh.send(number)
+                    fresh to sent
+                },
+                { (fresh, sent) ->
                     if (!phoneDialog.isShowing || dialog !== phoneDialog) return@task
                     requestInFlight = false
                     phoneDialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = true
@@ -724,8 +749,10 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                     send.isEnabled = true
                     send.text = "获取验证码"
                     hint.text = safeError(failure)
-                    if (failure is PhoneLogin.Failure && failure.retrySeconds > 0)
+                    if (failure is PassportFailure && failure.retrySeconds > 0)
                         startCountdown(failure.retrySeconds)
+                    else if (failure is PassportFailure && failure.needsVerify)
+                        phoneLoginFailure(failure)
                 },
             )
         }
@@ -860,14 +887,154 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         picker.show()
     }
 
-    /** 需要重新发码或改用扫码时才打断用户；可重试的错误留在面板里显示。 */
-    private fun phoneLoginFailure(failure: PhoneLogin.Failure) {
+    /**
+     * 2046 二次验证（上行短信验证）：电视上直接显示挑战内容（绑定手机号 / 短信内容 / 通道号码），
+     * 用户用手机发出短信后点「我已发送短信」，电视轮询 `/passport/upsms/verify/` 取 ticket，
+     * 拿到 ticket 后带凭据重试 `sms_login` 完成登录（契约见 [PassportLogin.pollUpSmsVerify]）。
+     */
+    private fun showUpSmsVerify(challenge: UpSmsChallenge, code: String, login: PassportLogin) {
+        val density = activity.resources.displayMetrics.density
+        // 指令区常驻且放大：轮询状态单独一行更新，绝不覆盖号码与短信内容
+        // （此前每 2 秒把整段文字改成「正在等待验证短信…」，首次使用根本来不及记号码）。
+        val guide =
+            TextView(activity).apply {
+                textSize = 20f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(0xFFFFD54F.toInt())
+                text =
+                    "用手机号 ${challenge.mobile} 发送短信\n" +
+                        "内容「${challenge.smsContent}」　发送到「${challenge.channelMobile}」"
+            }
+        val steps =
+            TextView(activity).apply {
+                textSize = 14f
+                setTextColor(0xFF9E9E9E.toInt())
+                setPadding(0, (10 * density).toInt(), 0, 0)
+                text = "步骤：打开手机短信 → 收件人填上面的号码 → 正文只写「${challenge.smsContent}」→ 发送。\n发出后无需操作，电视会自动检测并完成登录。"
+            }
+        val status =
+            TextView(activity).apply {
+                textSize = 14f
+                setPadding(0, (10 * density).toInt(), 0, 0)
+                text = "等待发送短信…"
+            }
+        val box =
+            LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding((24 * density).toInt(), (16 * density).toInt(), (24 * density).toInt(), 8)
+                addView(guide)
+                addView(steps)
+                addView(status)
+            }
+        var polling = false
+        var attempts = 0
+        val maxAttempts = 30
+        val intervalMs = 2000L
+        val shownAt = System.currentTimeMillis()
+        lateinit var verifyDialog: AlertDialog
+
+        fun stopPolling() {
+            polling = false
+        }
+
+        fun complete(ticket: String) {
+            status.text = "验证已通过，正在完成登录…"
+            task(
+                {
+                    validatePhoneAccount(login.verifyWithTicket(code, challenge, ticket))
+                        .also { store.save(it.first) }
+                },
+                { (next, account) ->
+                    stopPolling()
+                    // 成功后至少停留 2 秒并显示完成态，避免弹窗一闪而过。
+                    val elapsed = System.currentTimeMillis() - shownAt
+                    val wait = (2000L - elapsed).coerceAtLeast(600L)
+                    main.postDelayed({
+                        if (verifyDialog.isShowing) verifyDialog.dismiss()
+                        acceptAccount(next, account)
+                    }, wait)
+                },
+                { failure ->
+                    stopPolling()
+                    if (!verifyDialog.isShowing) return@task
+                    status.text = "登录未完成：${safeError(failure)}"
+                    verifyDialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = true
+                },
+            )
+        }
+
+        fun poll() {
+            if (polling || !verifyDialog.isShowing) return
+            polling = true
+            attempts++
+            task(
+                { login.pollUpSmsVerify(challenge) },
+                { ticket ->
+                    polling = false
+                    if (!verifyDialog.isShowing) return@task
+                    when {
+                        ticket != null -> {
+                            verifyDialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = false
+                            complete(ticket)
+                        }
+                        attempts >= maxAttempts -> {
+                            status.text =
+                                "尚未检测到短信（已查询 $attempts 次）。确认手机已向 ${challenge.channelMobile} 发送「${challenge.smsContent}」后，点「我已发送短信」重试。"
+                            verifyDialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = true
+                        }
+                        else -> {
+                            val waited = ((System.currentTimeMillis() - shownAt) / 1000).toInt()
+                            status.text = "正在等待验证短信…（已等待 ${waited} 秒，建议 1 分钟内发出）"
+                            main.postDelayed({ poll() }, intervalMs)
+                        }
+                    }
+                },
+                { failure ->
+                    polling = false
+                    if (!verifyDialog.isShowing) return@task
+                    status.text = "查询验证状态失败：${safeError(failure)}，可点「我已发送短信」重试。"
+                    verifyDialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = true
+                },
+            )
+        }
+
+        dialog?.dismiss()
+        verifyDialog =
+            AlertDialog.Builder(activity)
+                .setTitle("红果要求完成安全验证")
+                .setView(box)
+                .setPositiveButton("我已发送短信", null)
+                .setNegativeButton("取消", null)
+                .setOnDismissListener { stopPolling() }
+                .create()
+        dialog = verifyDialog
+        verifyDialog.show()
+        verifyDialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+            attempts = 0
+            if (polling) status.text = "正在检测验证短信…"
+            else poll()
+        }
+        // 弹出即自动轮询（每 2 秒）：用户发出短信后电视尽快检测到并发起重试，
+        // 不再等待用户点按钮，把延迟压到最短（实测 2046 → 重试超过约 45 秒会报 1066 验证已过期）。
+        main.postDelayed({ if (verifyDialog.isShowing && !polling) poll() }, 800)
+    }
+
+    /**
+     * 平台要求滑块/安全验证（或本次会话已不可继续）时才打断用户，直接引导改用扫码登录；
+     * 其余错误（验证码错误、频率限制）留在面板里显示，用户可重试或重新发码。
+     */
+    private fun phoneLoginFailure(failure: PassportFailure) {
+        android.util.Log.i(
+            "HongguoTV",
+            "SMSFAIL code=${failure.errorCode} needsVerify=${failure.needsVerify} retry=${failure.retrySeconds} msg=${failure.message}"
+        )
         showDialog(
             AlertDialog.Builder(activity)
-                .setTitle("登录未完成")
-                .setMessage(safeError(failure))
-                .setPositiveButton("返回账号页") { _, _ -> show() }
-                .setNeutralButton("改用扫码") { _, _ -> qrLogin() }
+                .setTitle("手机号登录未完成")
+                .setMessage("${safeError(failure)}\n\n可改用扫码登录，或在稍后重新获取验证码再试。")
+                .setPositiveButton("改用扫码登录") { _, _ -> qrLogin(WebLogin.QrApp.HONGGUO) }
+                .setNeutralButton("重新获取验证码") { _, _ -> phone() }
+                .setNegativeButton("返回账号页") { _, _ -> show() }
         )
     }
 
@@ -959,6 +1126,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
     private fun qrLogin(app: WebLogin.QrApp = WebLogin.QrApp.HONGGUO) {
         val isDouyin = app == WebLogin.QrApp.DOUYIN
         val login = WebLogin(http)
+        login.debugLog = { android.util.Log.i("HongguoTV", "QRWEB $it") }
         task(
             { login.qr(app) },
             { qr ->
@@ -1090,6 +1258,10 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                                     } else main.postDelayed({ poll() }, 2000)
                                 }
                                 .onFailure {
+                                    android.util.Log.i(
+                                        "HongguoTV",
+                                        "QRFAIL app=$app type=${it.javaClass.simpleName} msg=${it.message}"
+                                    )
                                     closeQr()
                                     status = safeError(it)
                                     showDialog(
@@ -1131,6 +1303,39 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         }
     }
 
+    /**
+     * passport 会话心跳（P0-A §2.1）：登录确认后立即发一次 scene=boot/first_beat=true，
+     * 之后每 60 秒 scene=polling/first_beat=false。心跳只维护 passport 会话（刷新
+     * `x-tt-token` / Cookie），失败不打扰界面、下一周期重试；拿到新会话值时回写加密存储。
+     */
+    private fun startHeartbeat() {
+        if (beatTask != null || closed) return
+        beatTask =
+            beatWorker.scheduleWithFixedDelay(
+                {
+                    if (closed) return@scheduleWithFixedDelay
+                    val account = credentials ?: return@scheduleWithFixedDelay
+                    if (profile == null || account.cookie.isBlank()) return@scheduleWithFixedDelay
+                    val scope = generation
+                    runCatching { PassportSession.beat(phoneHttp, account) }
+                        .onSuccess { next ->
+                            if (closed || scope != generation) return@onSuccess
+                            credentials = next
+                            if (next != account)
+                                runCatching { worker.execute { store.save(next) } }
+                        }
+                },
+                0,
+                60,
+                TimeUnit.SECONDS,
+            )
+    }
+
+    private fun stopHeartbeat() {
+        beatTask?.cancel(false)
+        beatTask = null
+    }
+
     private fun refresh(showResult: Boolean, after: (() -> Unit)? = null, failed: (() -> Unit)? = null) {
         val account = credentials ?: return
         if (busy || closed) return
@@ -1143,6 +1348,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                 history =
                     rows.distinctBy { it.series.id }.sortedByDescending { it.updatedAt }.take(50)
                 status = "已读取 ${rows.size} 部云端观看记录"
+                startHeartbeat()
                 changed()
                 if (after != null) after()
                 else if (showResult) { toast(status); show() }
@@ -1190,9 +1396,11 @@ class AccountController(private val activity: Activity, private val play: (Cloud
     }
 
     private fun logout() {
+        val previous = credentials
         accountRestored = true
         accountRestoreFailed = false
         generation++
+        stopHeartbeat()
         busy = false
         credentials = null
         profile = null
@@ -1210,6 +1418,8 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         status = "已退出账号，自动同步已停止"
         changed()
         worker.execute {
+            // 通知平台注销 passport 会话（/passport/user/logout/，logout_from），失败不影响本地退出。
+            if (previous != null) PassportSession.logout(phoneHttp, previous, "user_logout")
             val result = runCatching { store.clear() }
             main.post { toast(if (result.isSuccess) status else "清除登录态失败，请重试退出") }
         }
@@ -1265,6 +1475,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         onHistoryChanged = null
         closed = true
         generation++
+        stopHeartbeat()
         pending = null
         dialog?.dismiss()
         http.dispatcher.cancelAll()
@@ -1275,5 +1486,6 @@ class AccountController(private val activity: Activity, private val play: (Cloud
             http.dispatcher.executorService.shutdown()
         }
         worker.shutdown()
+        beatWorker.shutdownNow()
     }
 }

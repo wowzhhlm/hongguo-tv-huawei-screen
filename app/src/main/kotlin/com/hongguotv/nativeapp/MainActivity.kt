@@ -28,6 +28,7 @@ import androidx.media3.ui.PlayerView
 import com.hongguotv.core.*
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import okhttp3.OkHttpClient
 import org.json.JSONObject
 import kotlin.math.roundToInt
 
@@ -200,14 +201,14 @@ class MainActivity : Activity() {
                 rows.take(2).forEach { item -> warmer.enqueue("detail:${item.id}") { repository.warmDetail(item.id) } }
             }
         }
-        warmer.enqueue("rank:ALL:1") { extra(repository.warmRankPage(RankBoard.ALL, 1).items) }
+        warmer.enqueue("rank:ALL:1") { extra(repository.warmRankPage(SiteRankBoard.ALL, 1).items) }
         warmer.enqueue("discovery") { extra(repository.warmDiscovery().items) }
-        for (page in 2..5) warmer.enqueue("rank:ALL:$page") { repository.warmRankPage(RankBoard.ALL, page) }
-        RankBoard.entries.filter { it != RankBoard.ALL }.forEach { board ->
+        for (page in 2..5) warmer.enqueue("rank:ALL:$page") { repository.warmRankPage(SiteRankBoard.ALL, page) }
+        SiteRankBoard.entries.filter { it != SiteRankBoard.ALL }.forEach { board ->
             warmer.enqueue("rank:$board:1") { extra(repository.warmRankPage(board, 1).items) }
         }
         // One page per slot instead of fetching five pages and all covers in a startup burst.
-        for (page in 2..5) RankBoard.entries.filter { it != RankBoard.ALL }.forEach { board ->
+        for (page in 2..5) SiteRankBoard.entries.filter { it != SiteRankBoard.ALL }.forEach { board ->
             warmer.enqueue("rank:$board:$page") { repository.warmRankPage(board, page) }
         }
         warmer.resume()
@@ -270,6 +271,32 @@ class MainActivity : Activity() {
                 )
             )
         }
+    }
+    /**
+     * 官方 App 排行榜数据源（bookmall cell/change，tab_type=26）：与手机端对齐用
+     * 鸿蒙真机画像（hongguo-74932，LEM-AL50 / openHarmony / 7.4.9.32）注册的独立身份，
+     * 而非推荐流那种 xiaomi14 Android 画像（其字段残缺、推荐榜返回内容与手机端不同）。
+     * 登录后带账号 Cookie 请求，推荐榜与手机账号同源。
+     */
+    private val rankIdentitySession by lazy {
+        PlaybackDeviceSession.forFeedProfile("hongguo-74932").also {
+            it.installIdentityStore(
+                PreferencesPlaybackIdentityStore(
+                    getSharedPreferences("native-rank-identity", MODE_PRIVATE)
+                )
+            )
+        }
+    }
+    private val rankFeed by lazy {
+        RankFeed(
+            OkHttpClient.Builder()
+                .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+                .build(),
+            cloudAccount.recommendationCredentials(),
+            rankIdentitySession,
+            { android.util.Log.i("HongguoTV", "RANK $it") },
+        )
     }
     private var catalogShell: CatalogShell? = null
     private var homeFeedIdentity = ""
@@ -1203,7 +1230,6 @@ class MainActivity : Activity() {
                         startupCache = cloudAccount.recommendationStartupCache(),
                         recentSources = recentPlaybackSources,
                         feedSession = feedIdentitySession,
-                        hideVerticalFeed = { library.hideVerticalFeed },
                         homeMode = { library.homeFeedMode },
                     ),
                     Media3TrialPlayback(this, library.playbackSpeed, library.frameMode),
@@ -1229,16 +1255,15 @@ class MainActivity : Activity() {
                         focusEpisodesOnDetail = true
                         openDetail(series, resume = true, fromHome = true)
                     },
+                    // v0.24.36 起撤掉本地推荐重排（TvFeedRanker）与竖屏过滤：服务端顺序原样渲染，
+                    // 与手机端首页一致；这里只留一条日志用于双端序列比对。
                     rankRecommendations = { items, category ->
-                        val pref = library.feedPreference(category = category)
-                        val ranked = TvFeedRanker.rank(items, pref)
                         android.util.Log.i(
                             "HongguoTV",
-                            "HGFEED rank cat=$category hideVerticalFeed=${library.hideVerticalFeed} " +
-                                "hide=${pref.hideVertical} in=${items.size} inV=${items.count { it.vertical }} " +
-                                "out=${ranked.size} outV=${ranked.count { it.vertical }}"
+                            "HGFEED passthrough cat=$category n=${items.size} " +
+                                "vertical=${items.count { it.vertical }}"
                         )
-                        ranked
+                        items
                     },
                     homeMode = { library.homeFeedMode },
                     onHomeMode = { mode -> library.homeFeedMode = mode },
@@ -1262,7 +1287,7 @@ class MainActivity : Activity() {
                         // 榜单加载走独立并行通道：不与全局 work() 互相取消，快速切换
                         // 多个榜单时各自的读取都会完成并写入会话缓存。
                         rankWorker.submit {
-                            val result = runCatching { repository.rankSnapshot(board) }
+                            val result = runCatching { rankFeed.snapshot(board) }
                             main.post {
                                 if (isDestroyed) return@post
                                 result.fold(
@@ -2537,12 +2562,6 @@ class MainActivity : Activity() {
                         }, selected = library.startupPage)
                     }
                     toggle("随心看自动播放", library.homeAutoplay) { library.homeAutoplay = it }
-                    toggle("推荐/漫剧屏蔽竖屏短剧（对齐桌面版）", library.hideVerticalFeed) {
-                        library.hideVerticalFeed = it
-                        cloudAccount.recommendationStartupCache()?.invalidateRecommendations()
-                        homeFeedState.refresh(resetRecommendations = true)
-                        showCatalog()
-                    }
                     val clocks = listOf("关闭", "操作时显示", "始终显示")
                     lateinit var clock: TextView
                     clock = setting("播放时钟  ·  ${clocks[library.clockMode]}") {
@@ -2761,7 +2780,7 @@ class MainActivity : Activity() {
             { problem ->
                 // 兼容历史缓存或卡片未带 reservationOnly 的预约剧：仅在预约榜且确为 404 时分流。
                 if (
-                    rankBrowser.board == RankBoard.SUBSCRIBE &&
+                    rankBrowser.board.isReservation &&
                     problem.message.orEmpty().contains("404")
                 ) {
                     showReservation(series)

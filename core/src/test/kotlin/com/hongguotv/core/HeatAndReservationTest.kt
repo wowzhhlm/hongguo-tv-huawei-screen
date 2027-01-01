@@ -92,7 +92,7 @@ class HeatAndReservationTest {
             """<html><script id="_ROUTER_DATA">{"loaderData":{"rank_subscribe-drama/page":""" +
                 """{"rankKey":"hongguo-subscribe","pageNum":1,"updatedText":"更新于今日",""" +
                 """"content":{"isSuccess":true,"rankList":[$row],"pagination":{"totalPages":5,"pageNum":1}}}}}</script></html>"""
-        val page = ComicRank.parse(html, 1, RankBoard.SUBSCRIBE)
+        val page = ComicRank.parse(html, 1, SiteRankBoard.SUBSCRIBE)
         assertEquals(1, page.items.size)
         val item = page.items.first()
         assertTrue(item.reservationOnly)

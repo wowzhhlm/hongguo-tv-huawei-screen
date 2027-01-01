@@ -138,19 +138,23 @@ internal class HomeFeedScreen(
     /** 正在拉详情统计的剧集 id，避免重复提交。 */
     private val detailStatsPending = mutableSetOf<String>()
 
+    /** 已成功拉过详情统计的剧集：缓存里即使只有部分统计（如只有播放量）也不重复拉。 */
+    private val detailFetched = mutableSetOf<String>()
+
     /**
-     * 异步补详情统计（收藏人数、播放量、热度分）：找剧池首帧只有播放量，
+     * 异步补详情统计（收藏人数、播放量、热度分）：推荐流首帧缺热度分时，
      * 回到卡片与剧情简介都靠这次详情返回补齐；失败静默，不影响播放。
      */
     private fun fillDetailStats(series: Series) {
         val targetId = series.id
-        if (detailStats.containsKey(targetId)) return
+        if (targetId in detailFetched) return
         synchronized(detailStatsPending) {
             if (!detailStatsPending.add(targetId)) return
         }
         worker.submit {
             try {
                 val full = runCatching { backend.detail(series) }.getOrNull() ?: return@submit
+                synchronized(detailFetched) { detailFetched.add(targetId) }
                 val stats = full.series
                 if (stats.followers <= 0 && stats.plays <= 0 && stats.hotScore <= 0) return@submit
                 main.post {
@@ -1287,16 +1291,15 @@ internal class HomeFeedScreen(
         clip = next
         state.episodeIndex = next.trialEpisodeIndex - 1
         val series = next.detail.series
-        // 推荐流只有播放量，详情返回的收藏/热度在这里补进当前卡片并刷新热度行。
+        // attach 拿到的 detail.series 已带（或部分带）统计：写入缓存供 paintHeat/synopsis 合并，
+        // 但不作为「详情已拉过」的依据——热度分缺失时仍要回填（v0.24.36 首屏热度分为空的根因）。
         if (series.followers > 0 || series.plays > 0 || series.hotScore > 0) {
             detailStats[series.id] = HeatStats(series.followers, series.plays, series.hotScore)
             while (detailStats.size > 12) detailStats.remove(detailStats.keys.first())
         }
         paintHeat()
-        // 找剧池首帧只带播放量：异步拉一次详情，把收藏（追剧人数）与热度分补到当前卡片。
-        if ((series.followers <= 0 || series.hotScore <= 0) && !detailStats.containsKey(series.id)) {
-            fillDetailStats(series)
-        }
+        // 热度分缺失时异步拉一次详情补齐；fillDetailStats 按 detailFetched/pending 去重。
+        if (series.hotScore <= 0) fillDetailStats(series)
         val tags = shortTags(series).takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
         meta.text = "第 ${next.trialEpisodeIndex} 集 · 共 ${next.episodeCount} 集$tags"
         episodeBadge.text = "${next.trialEpisodeIndex}/${next.episodeCount} 集"
