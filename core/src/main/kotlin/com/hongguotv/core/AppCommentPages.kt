@@ -52,11 +52,13 @@ class AppCommentPages {
                 val row = rows.optJSONObject(i)?.optJSONObject("comment") ?: continue
                 val common = row.optJSONObject("common") ?: continue
                 val expand = row.optJSONObject("expand") ?: continue
-                require(
-                    common.optString("group_id") == episode && expand.optString("book_id") == series
-                ) {
-                    "评论剧集或分集不匹配"
-                }
+                val book = expand.optString("book_id")
+                val group = common.optString("group_id")
+                // 官方置顶评论（如「[提示制作]」）挂在剧级 group_id=book_id 下：
+                // 2027-01-02 实测首屏第 0 行即为此类，若按分集严格校验会整页抛错、
+                // 界面只显示「加载失败」。book_id 必须属于本剧，group 允许本集或剧级。
+                require(book == series) { "评论剧集或分集不匹配" }
+                if (group != episode && group != series) continue
                 if (common.optInt("status", -1) != 1) continue
                 val id = row.optString("comment_id")
                 val content =

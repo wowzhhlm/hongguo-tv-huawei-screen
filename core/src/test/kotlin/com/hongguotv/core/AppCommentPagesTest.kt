@@ -83,17 +83,36 @@ class AppCommentPagesTest {
     }
 
     @Test
-    fun rejectsWrongEpisodeBookAndNonAdvancingCursors() {
+    fun rejectsWrongBookAndNonAdvancingCursors() {
         for (value in
             listOf(
-                page(JSONArray().put(row(episode = "345678"))),
                 page(JSONArray().put(row(series = "345678"))),
             )) {
             try {
                 AppCommentPages.parse(value, "123456", "234567", "")
-                fail("Accepted mismatched data or cursor")
+                fail("Accepted other series data")
             } catch (_: IllegalArgumentException) {}
         }
+    }
+
+    @Test
+    fun keepsSeriesLevelPinnedCommentAndSkipsOtherGroups() {
+        // 2027-01-02 实测首屏第 0 行：官方「[提示制作]」置顶评论 group_id=book_id（剧级）。
+        val pinned = row(id = "pinned", episode = "123456")
+        val otherGroup = row(id = "other", episode = "999999")
+        val result =
+            AppCommentPages.parse(
+                page(JSONArray().put(pinned).put(otherGroup).put(row(id = "normal"))),
+                "123456",
+                "234567",
+                "",
+            )
+        val items = result.getJSONArray("items")
+        assertEquals(2, items.length())
+        assertEquals("pinned", items.getJSONObject(0).getString("id"))
+        assertEquals("normal", items.getJSONObject(1).getString("id"))
+        assertEquals(120, result.getInt("total"))
+        assertTrue(result.getBoolean("hasMore"))
     }
 
     @Test

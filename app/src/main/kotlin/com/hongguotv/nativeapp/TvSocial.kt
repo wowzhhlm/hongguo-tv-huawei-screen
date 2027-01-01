@@ -451,7 +451,7 @@ class TvSocial(
                                 else "已加载 ${seen.size} 条 / 共 ${page.optLong("total")} 条"
                             load.text = if (more) "加载更多评论" else if (mode) "官网剧评节选已读完" else "已到末尾"
                         }
-                    } catch (_: Exception) {
+                    } catch (error: Exception) {
                         main.post {
                             if (
                                 !disposed &&
@@ -460,6 +460,7 @@ class TvSocial(
                                     mode == reviewMode
                             ) {
                                 busy = false
+                                android.util.Log.w("HongguoTV", "COMMENT read failed mode=$mode", error)
                                 load.text = "加载失败，按确认重试"
                                 status.text = "保留已有评论，重试使用原游标"
                             }
